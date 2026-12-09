@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from datetime import date, timedelta
 from modeles import Categorie, TypeMembre, LivreCreation, LivreModification, LivreReponse, LivreDetailReponse, MessageReponse, MembreCreation, MembreReponse, EmpruntReponse,RetourReponse, TopLivre, StatsReponse
 
@@ -46,11 +46,7 @@ def root():
 
 ### LIVRES
 @app.get("/livres", tags=["livres"], response_model=list[LivreDetailReponse])
-def lister_livres(skip: int = 0, limit: int = 10):
-    if skip < 0:
-        raise HTTPException(status_code=400, detail="skip doit être >= 0")
-    if limit < 1 or limit > 50:
-        raise HTTPException(status_code=400, detail="limit doit être entre 1 et 50")
+def lister_livres(skip: int = Query(0, ge=0), limit: int = Query(10, ge=1, le=50)):
     resultat = []
     for livre in LIVRES:
         en_cours = 0
@@ -62,7 +58,7 @@ def lister_livres(skip: int = 0, limit: int = 10):
 
 
 @app.get("/livres/recherche", tags=["livres"], response_model=list[LivreReponse])
-def rechercher_livres(titre=None, auteur=None, categorie=None):
+def rechercher_livres(titre: str | None = None, auteur: str | None = None, categorie: Categorie | None = None):
     resultat = []
     for livre in LIVRES:
         if titre and titre.lower() not in livre["titre"].lower():
@@ -88,32 +84,17 @@ def lister_livres_par_id(idLivre):
 
 
 @app.post("/livres", tags=["livres"], response_model=LivreReponse)
-def ajouter_livre(cle, titre, auteur, isbn, annee: int, categorie, exemplaires: int):
+def ajouter_livre(fiche: LivreCreation, cle: str):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
-    if len(isbn) != 13:
-        raise HTTPException(status_code=400, detail="L'ISBN doit faire 13 caractères")
-    if annee > date.today().year:
-        raise HTTPException(status_code=400, detail="Année invalide")
-    if categorie not in ["roman", "informatique", "histoire", "sciences"]:
-        raise HTTPException(status_code=400, detail="Catégorie inconnue")
-    if exemplaires < 1:
-        raise HTTPException(status_code=400, detail="Il faut au moins 1 exemplaire")
-    livre = {
-        "id": f"L{len(LIVRES) + 1:03d}",
-        "titre": titre,
-        "auteur": auteur,
-        "isbn": isbn,
-        "annee": annee,
-        "categorie": categorie,
-        "exemplaires": exemplaires,
-    }
+    livre = fiche.model_dump()
+    livre["id"] = f"L{len(LIVRES) + 1:03d}"
     LIVRES.append(livre)
     return livre
 
 
 @app.put("/livres/{idLivre}", tags=["livres"], response_model=LivreReponse)
-def modifier_livre(idLivre, cle, titre=None, auteur=None, annee: int = None, categorie=None, exemplaires: int = None):
+def modifier_livre(idLivre: str, modif: LivreModification, cle: str):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
     livre_trouve = None
@@ -122,22 +103,16 @@ def modifier_livre(idLivre, cle, titre=None, auteur=None, annee: int = None, cat
             livre_trouve = livre
     if livre_trouve is None:
         raise HTTPException(status_code=404, detail=f"Livre {idLivre} introuvable")
-    if annee is not None and annee > date.today().year:
-        raise HTTPException(status_code=400, detail="Année invalide")
-    if categorie is not None and categorie not in ["roman", "informatique", "histoire", "sciences"]:
-        raise HTTPException(status_code=400, detail="Catégorie inconnue")
-    if exemplaires is not None and exemplaires < 1:
-        raise HTTPException(status_code=400, detail="Il faut au moins 1 exemplaire")
-    if titre is not None:
-        livre_trouve["titre"] = titre
-    if auteur is not None:
-        livre_trouve["auteur"] = auteur
-    if annee is not None:
-        livre_trouve["annee"] = annee
-    if categorie is not None:
-        livre_trouve["categorie"] = categorie
-    if exemplaires is not None:
-        livre_trouve["exemplaires"] = exemplaires
+    if modif.titre is not None:
+        livre_trouve["titre"] = modif.titre
+    if modif.auteur is not None:
+        livre_trouve["auteur"] = modif.auteur
+    if modif.annee is not None:
+        livre_trouve["annee"] = modif.annee
+    if modif.categorie is not None:
+        livre_trouve["categorie"] = modif.categorie
+    if modif.exemplaires is not None:
+        livre_trouve["exemplaires"] = modif.exemplaires
     return livre_trouve
 
 
@@ -160,13 +135,9 @@ def supprimer_livre(idLivre, cle):
 
 ### MEMBRES
 @app.get("/membres", tags=["membres"], response_model=list[MembreReponse])
-def lister_membres(cle, skip: int = 0, limit: int = 10):
+def lister_membres(cle: str, skip: int = Query(0, ge=0), limit: int = Query(10, ge=1, le=50)):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
-    if skip < 0:
-        raise HTTPException(status_code=400, detail="skip doit être >= 0")
-    if limit < 1 or limit > 50:
-        raise HTTPException(status_code=400, detail="limit doit être entre 1 et 50")
     return MEMBRES[skip: skip + limit]
 
 
@@ -181,22 +152,13 @@ def lister_membres_par_id(idMembre, cle):
 
 
 @app.post("/membres", tags=["membres"], response_model=MembreReponse)
-def inscrire_membre(nom, prenom, email, type):
-    if "@" not in email or "." not in email:
-        raise HTTPException(status_code=400, detail="Email invalide")
-    if type not in ["etudiant", "enseignant"]:
-        raise HTTPException(status_code=400, detail="Le type doit être etudiant ou enseignant")
+def inscrire_membre(fiche: MembreCreation):
     for membre in MEMBRES:
-        if membre["email"] == email:
+        if membre["email"] == fiche.email:
             raise HTTPException(status_code=409, detail="Email déjà utilisé")
-    membre = {
-        "id": f"M{len(MEMBRES) + 1:03d}",
-        "nom": nom,
-        "prenom": prenom,
-        "email": email,
-        "type": type,
-        "penalite": 0.0,
-    }
+    membre = fiche.model_dump()
+    membre["id"] = f"M{len(MEMBRES) + 1:03d}"
+    membre["penalite"] = 0.0
     MEMBRES.append(membre)
     return membre
 
