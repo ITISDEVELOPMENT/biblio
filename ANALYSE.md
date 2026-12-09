@@ -1,0 +1,61 @@
+# ANALYSE.md - Refactoring de BiblioAPI
+
+## Étape 0 - Observer avant de toucher
+
+### 1. Ressources et routes
+
+| Ressource | Routes | Lignes |
+|---|---|---|
+| **Livres** | `GET /livres`, `GET /livres/recherche`, `GET /livres/{idLivre}`, `POST /livres`, `PUT /livres/{idLivre}`, `DELETE /livres/{idLivre}` | 47-157 |
+| **Membres** | `GET /membres`, `GET /membres/{idMembre}`, `POST /membres` | 161-200 |
+| **Emprunts** | `GET /emprunts/moi`, `POST /emprunts`, `POST /emprunts/{idEmprunt}/retour` | 204-289 |
+| **Statistiques** (transverse, lit les 3 listes) | `GET /stats` | 293-326 |
+| Santé (hors ressource) | `GET /` | 41-43 |
+
+### 2. Morceaux de code répétés
+
+1. **Garde admin** `if cle != CLE_ADMIN → raise 401` : lignes 91-92, 116-117, 145-146, 163-164, 174-175, 295-296 - **6 occurrences identiques**.
+2. **Recherche d'un élément par `id` dans une liste + 404** : livre 79-85, 118-123, 147-152 ; membre 176-179, 206-211, 221-226, 265-270 ; emprunt 271-276 - **~8 occurrences** du motif « boucle for + comparaison d'id + HTTPException ».
+3. **Comptage des emprunts en cours d'un livre** (variable `en_cours`) : lignes 55-58, 81-84, 245-248, et la variante 153-155 (interdiction de supprimer un livre emprunté).
+4. **Validation de pagination** `skip >= 0` et `1 <= limit <= 50` : lignes 49-52 et 165-168 - **copié-collé à l'identique**.
+5. **Vérification "le membre existe" → 401 « Membre inconnu »** : lignes 206-211, 221-226, 265-270.
+6. **Liste des catégories autorisées** `["roman", "informatique", "histoire", "sciences"]` : lignes 97 et 126.
+7. **Calcul `disponibles = exemplaires - en_cours`** : lignes 59, 85, 249.
+
+### 3. Validation des données reçues
+
+Elle est faite **à la main dans chaque route**, par des `if ... raise HTTPException` : ISBN = 13 caractères (93), année ≤ année courante (95 et 124), catégorie dans la liste (97 et 126), exemplaires ≥ 1 (99 et 128), email contient « @ » et « . » (184), type membre (186), email unique (188-190), pagination (49-52, 165-168).
+
+Problèmes :
+
+- Les règles sont **dispersées et dupliquées** : la liste des catégories existe à deux endroits ; si on en change une, l'autre route accepte encore l'ancienne valeur.
+- **Seuls les paramètres déclarés `int`** (`skip`, `limit`, `annee`, `exemplaires`) sont contrôlés automatiquement par FastAPI. Tous les autres (`titre`, `auteur`, `isbn`, `cle`, `nom`, `email`, `type`, `idMembre`...) n'ont pas de type : vérifié en test - un **titre vide `""` est accepté** et un ISBN de 13 lettres `"abcdefghijklm"` passe (seule la longueur est vérifiée, pas les chiffres).
+- Toutes les entrées arrivent en **query params** - la clé admin et l'email circulent dans l'URL (logs, historique navigateur).
+- Incohérences : membre inconnu → **401** « Membre inconnu » (ce n'est ni un problème d'auth 401 ni un 404) ; les `POST` renvoient **200** et non **201**.
+
+**Test `"exemplaires": "trois"`** : réponse **422** `int_parsing` (« unable to parse string as an integer »). FastAPI rejette la requête avant d'entrer dans la fonction, uniquement parce que `exemplaires: int` est typé. Cette validation existe donc par hasard du typage partiel, pas par conception - et elle s'applique au query param, pas à un corps JSON.
+
+### 4. Valeurs écrites en dur (règles de la bibliothèque)
+
+| Règle | Valeur | Ligne(s) |
+|---|---|---|
+| Clé admin | `"secret-biblio"` | 6 |
+| Durée d'emprunt | `timedelta(days=14)` | 256 |
+| Quota d'emprunts simultanés | 3 étudiant / 5 enseignant | 239-242 |
+| Pénalité de retard | 0,5 € / jour | 285 |
+| Catégories autorisées | roman, informatique, histoire, sciences | 97, 126 |
+| Types de membre | etudiant, enseignant | 186 |
+| Pagination | `limit` entre 1 et 50 | 51, 167 |
+| Format ISBN | 13 caractères | 93 |
+| Top livres dans /stats | 5 | 303 |
+
+**Passage à 21 jours d'emprunt** : il suffit de modifier la ligne 256. Mais la valeur `14` n'a pas de nom dans le code - un développeur doit la retrouver en fouillant tout le fichier. La bonne solution est une **constante centralisée** (ex. `DUREE_EMPRUNT_JOURS = 21`), comme déjà fait pour `CLE_ADMIN`.
+
+### 5. Routes protégées
+
+- **Par clé admin** (query param `cle`, comparaison `!= CLE_ADMIN` → 401 « Clé admin invalide ») - 6 routes : `POST /livres` (91), `PUT /livres/{idLivre}` (116), `DELETE /livres/{idLivre}` (145), `GET /membres` (163), `GET /membres/{idMembre}` (174), `GET /stats` (295).
+- **Par "membre connecté"** (`idMembre` doit exister dans MEMBRES → 401 « Membre inconnu ») - 3 routes : `GET /emprunts/moi` (205), `POST /emprunts` (220), `POST /emprunts/{idEmprunt}/retour` (264).
+
+Le mécanisme : un **copier-coller du même `if` en tête de chaque route**, la clé passée en clair dans l'URL.
+
+Si on oublie de la recopier dans une nouvelle route : **la route admin devient accessible à tout le monde, sans aucune erreur visible** - faille silencieuse. Rien ne garantit la protection à part la vigilance du développeur. (À noter : `POST /membres` ligne 183 n'a aucune garde - l'inscription est publique, ce qui est peut-être voulu.)
