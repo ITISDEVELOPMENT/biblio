@@ -1,0 +1,113 @@
+# Analyse - TP Refactoring BiblioAPI
+
+## Étape 0 - Observation
+
+J'ai lu tout `main.py` et j'ai lancé l'API en local (port 8001 chez moi, le 8000 était déjà pris par autre chose). J'ai testé pas mal de routes dans `/docs` et avec `curl` pour voir ce qui se passe vraiment, pas juste en lisant le code.
+
+### 1. Les ressources et les routes
+
+Il y a 3 ressources métier : les livres, les membres et les emprunts.
+
+- **Livres** : `GET /livres`, `GET /livres/recherche`, `GET /livres/{idLivre}`, `POST /livres`, `PUT /livres/{idLivre}`, `DELETE /livres/{idLivre}`
+- **Membres** : `GET /membres`, `GET /membres/{idMembre}`, `POST /membres`
+- **Emprunts** : `GET /emprunts/moi`, `POST /emprunts`, `POST /emprunts/{idEmprunt}/retour`
+
+Plus `GET /` qui sert juste à vérifier que l'API répond, et `GET /stats` qui fait des statistiques globales à partir des trois listes en même temps (donc ce n'est pas vraiment une ressource à part, ça agrège les autres).
+
+### 2. Les blocs de code répétés
+
+J'en ai trouvé plus de 4 facilement, le code est assez répétitif :
+
+1. **La vérification de la clé admin.** Le bloc `if cle != CLE_ADMIN: raise HTTPException(status_code=401, detail="Clé admin invalide")` est copié-collé à l'identique à 6 endroits : lignes 91-92, 116-117, 144-146, 163-164, 174-175 et 294-296.
+2. **Chercher un livre par son id dans `LIVRES`.** La boucle `for livre in LIVRES: if livre["id"] == idLivre: ...` revient aux lignes 79-80, 119-121, 148-150 et 228-230 (presque identique chaque fois, juste ce qu'on fait avec `livre_trouve` qui change).
+3. **Chercher un membre par son id dans `MEMBRES`.** Même principe aux lignes 206-209 (dans `mes_emprunts`), 221-224 (dans `emprunter_livre`) et 265-268 (dans `retourner_livre`).
+4. **Compter les exemplaires actuellement empruntés d'un livre.** La boucle qui parcourt `EMPRUNTS` et compte ceux où `date_retour is None` pour un livre donné est dupliquée lignes 55-58, 81-84 et 245-248.
+5. (bonus) La liste des catégories valides `["roman", "informatique", "histoire", "sciences"]` est écrite en dur deux fois, lignes 97 et 126. Et la vérification `skip`/`limit` est aussi dupliquée entre `lister_livres` (49-52) et `lister_membres` (165-168).
+
+### 3. La validation des données
+
+Il n'y a pas d'endroit centralisé pour la validation, c'est fait à la main avec des `if ... raise HTTPException` au début de chaque fonction qui en a besoin. Et en fait il y a deux systèmes de validation complètement différents qui se superposent sans que ce soit voulu :
+
+- Pour les paramètres typés en Python (`annee: int`, `exemplaires: int`, `skip: int`, `limit: int`), FastAPI fait la validation automatiquement via Pydantic avant même d'entrer dans la fonction.
+- Pour tout le reste (titre, auteur, isbn, categorie, nom, prenom, email, type...), il n'y a aucun typage donc aucune validation automatique. Seuls certains champs sont vérifiés à la main (longueur de l'isbn, catégorie dans la liste, email qui contient "@" et "."), et le reste n'est tout simplement pas vérifié (rien n'empêche un titre vide par exemple).
+
+J'ai testé ce qui se passe avec `POST /livres` et `exemplaires=trois` :
+
+```
+curl -X POST "http://127.0.0.1:8001/livres?cle=secret-biblio&titre=Test&auteur=X&isbn=1234567890123&annee=2020&categorie=roman&exemplaires=trois"
+```
+
+Résultat : code **422**, pas 400, avec un message généré automatiquement par FastAPI/Pydantic :
+```
+{"detail":[{"type":"int_parsing","loc":["query","exemplaires"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"trois"}]}
+```
+
+C'est intéressant parce que ce format (`detail` est une liste de dicts) est complètement différent des erreurs qu'on écrit à la main, qui donnent `{"detail": "un message en français"}` avec un code 400/401/404/409. Du point de vue d'un client de l'API, c'est deux contrats d'erreur différents selon le champ qui a un problème, et ce n'est pas volontaire, c'est juste parce qu'une partie des champs sont typés et l'autre pas.
+
+### 4. Les valeurs métier codées en dur
+
+J'ai relevé :
+- `CLE_ADMIN = "secret-biblio"` ligne 6
+- la durée d'emprunt, `timedelta(days=14)`, ligne 256, dans `emprunter_livre`
+- le nombre max d'emprunts simultanés : 3 pour un étudiant, 5 pour un enseignant, lignes 239-242
+- la pénalité de retard, 0.5 par jour de retard, ligne 285, dans `retourner_livre`
+- les catégories autorisées (lignes 97 et 126, en double comme dit plus haut)
+- la limite de pagination, max 50, lignes 52 et 168
+
+Pour passer à 21 jours d'emprunt, il n'y a qu'une seule ligne à changer pour l'instant (la 256), parce que la durée n'est utilisée que là. Mais c'est un peu de la chance : si demain on veut afficher ailleurs "votre emprunt dure X jours" ou calculer un rappel à mi-parcours, il faudrait retrouver ce `14` à la main dans tout le fichier. Rien n'empêche qu'il se retrouve dupliqué comme les autres valeurs. C'est exactement le genre de règle qui devrait être une constante nommée unique, pas une valeur en dur dans une fonction.
+
+### 5. Les routes protégées
+
+En testant chaque route j'ai trouvé 3 catégories :
+
+- **Protégées par la vraie clé admin** (`cle == CLE_ADMIN` vérifié) : `POST /livres`, `PUT /livres/{idLivre}`, `DELETE /livres/{idLivre}`, `GET /membres`, `GET /membres/{idMembre}`, `GET /stats`.
+- **"Protégées" seulement par un `idMembre` donné en paramètre**, sans aucune vérification d'identité derrière (pas de mot de passe, pas de token) : `GET /emprunts/moi`, `POST /emprunts`, `POST /emprunts/{idEmprunt}/retour`. J'ai testé `GET /emprunts/moi?idMembre=M002` sans rien d'autre et ça marche, ça retourne les emprunts de M002. N'importe qui qui connaît (ou devine) l'id d'un membre peut voir ses emprunts à sa place, le `idMembre` sert d'identifiant, pas vraiment d'authentification.
+- **Pas protégées du tout** : `GET /`, `GET /livres`, `GET /livres/recherche`, `GET /livres/{idLivre}`, `POST /membres` (n'importe qui peut s'inscrire sans clé, j'ai testé, ça renvoie direct un 200 avec un nouveau membre créé).
+
+Si on ajoute une nouvelle route et qu'on oublie de copier le bloc `if cle != CLE_ADMIN: ...`, rien ne le signale : pas d'erreur, pas de warning, la route est juste accessible à tout le monde silencieusement. Comme la protection est un copier-coller manuel répété 6 fois, c'est typiquement le genre d'erreur qui arrive facilement sous pression (ou en relisant vite). C'est pour moi l'argument principal pour utiliser une dépendance FastAPI appliquée au niveau d'un groupe de routes plutôt qu'un `if` recopié dans chaque fonction (ce que je ferai à l'étape 3).
+
+## Étape 1 - Modèles Pydantic
+
+### Combien de modèles par ressource, et pourquoi
+
+Pour chaque ressource j'ai regardé si la forme des données change selon le moment (création / modification / réponse), et j'ai fait un modèle seulement quand la forme change vraiment, pas par principe.
+
+**Livres : 3 modèles.**
+- `LivreCreate` (tout obligatoire : titre, auteur, isbn, annee, categorie, exemplaires)
+- `LivreUpdate` (les mêmes champs mais tous optionnels, parce que `PUT /livres/{id}` dans le code actuel permet déjà de ne modifier qu'un seul champ à la fois - si je mettais tout obligatoire je casserais ce comportement)
+- `LivreResponse` (ajoute `id` qui n'existe pas encore à la création, et surtout `disponibles`, qui est une valeur *calculée* à partir des emprunts en cours, pas une donnée qu'on stocke)
+
+Je ne pouvais pas me contenter d'un seul modèle `Livre` réutilisé partout : à la création il n'y a pas d'`id` encore, et `disponibles` n'a pas de sens avant qu'un livre existe. Et je ne pouvais pas fusionner Create/Update parce que l'update doit accepter des champs absents sans lever d'erreur (sinon on serait obligé de renvoyer tout le livre à chaque PUT, ce qui n'est pas comment l'API fonctionne aujourd'hui).
+
+**Membres : 2 modèles.**
+- `MembreCreate` (nom, prenom, email, type)
+- `MembreResponse` (ajoute id et penalite, qui sont gérés par le serveur, jamais par le client)
+
+Pas de `MembreUpdate` : il n'existe pas de route `PUT /membres/{id}` dans l'API actuelle, et la règle n°1 du README dit que je ne dois pas changer les routes existantes. Créer un modèle pour une route qui n'existe pas n'aurait aucun sens.
+
+**Emprunts : 3 modèles.**
+- `EmpruntCreate` (idMembre, idLivre, pour `POST /emprunts`)
+- `EmpruntResponse` (toutes les infos d'un emprunt stocké)
+- `RetourResponse` (pas vraiment un "emprunt", c'est la réponse composée de `POST /emprunts/{id}/retour`, qui renvoie l'emprunt + le nombre de jours de retard + la pénalité - ces trois infos ensemble, donc un modèle à part qui imbrique `EmpruntResponse`)
+
+J'ai ajouté deux enums en plus, `CategorieLivre` et `TypeMembre`, pour remplacer les `if valeur not in [...]` écrits à la main (dupliqués en plus, cf étape 0 point 5). Avec un enum, FastAPI valide et documente automatiquement les valeurs possibles dans `/docs`, alors qu'avant il fallait lire le code pour savoir qu'un livre ne pouvait être que "roman", "informatique", "histoire" ou "sciences".
+
+### Ce que j'ai sciemment choisi de NE PAS faire, et pourquoi
+
+- **Pas de `response_model` sur `POST /livres` et `PUT /livres/{id}`.** Le dict renvoyé par ces deux routes n'a jamais contenu `disponibles` (je l'ai vérifié avant de toucher au code, en relisant `lister_livres` vs `ajouter_livre` dans l'original). Si j'avais mis `response_model=LivreResponse` dessus, FastAPI aurait exigé un champ `disponibles` qui n'existe pas à cet endroit, et j'aurais dû l'ajouter — ce qui change la réponse renvoyée au client. Le README dit explicitement que *"seuls les codes de statut et les messages d'erreur de validation peuvent évoluer"*, pas le contenu d'une réponse qui fonctionne. Donc j'ai laissé ces deux routes retourner un dict simple, sans modèle de sortie.
+- **Pas de `response_model` sur `GET /livres/recherche` non plus**, pour la même raison : en relisant l'original je me suis rendu compte que cette route ne calcule jamais `disponibles`, contrairement aux deux autres routes GET sur les livres (`/livres` et `/livres/{id}`). C'est probablement un oubli du développeur précédent, mais je ne le corrige pas ici puisque ce n'est pas demandé et que ça changerait le contenu de la réponse.
+- **La clé admin (`cle`) reste un paramètre à part, hors des modèles.** Ce n'est pas une donnée métier du livre ou du membre, c'est une histoire d'autorisation. La mélanger dans `LivreCreate` par exemple aurait été bizarre conceptuellement (pourquoi un livre aurait un champ "cle" ?) et aurait rendu le modèle impossible à réutiliser proprement pour une réponse. Je garde `cle` tel qu'il est pour l'instant, je m'attends à remplacer ça par une dépendance à l'étape 3.
+- **`GET /emprunts/moi` et `POST /emprunts/{id}/retour` gardent `idMembre` en paramètre simple**, je ne l'ai pas mis dans un modèle. Ce n'est pas une donnée de création, c'est utilisé comme une preuve d'identité (bancale, cf étape 0 point 5), donc ça n'a pas la même nature que les champs d'un `EmpruntCreate`.
+
+### Effet de bord assumé : body JSON au lieu de query params
+
+Avant, `POST /livres` et les autres créations/modifications prenaient leurs données en paramètres d'URL (`?titre=...&auteur=...`). Avec un modèle Pydantic comme paramètre, FastAPI les attend maintenant dans le corps de la requête en JSON. Les URLs ne changent pas (toujours `POST /livres`), mais la façon d'envoyer les données change. J'ai hésité, mais je pense que c'est justifié : c'est exactement le but de l'étape 1 ("décrire la forme des données en entrée... pour que FastAPI les valide automatiquement"), et un corps JSON structuré est la façon normale d'utiliser des modèles Pydantic avec FastAPI. Le paramètre `cle`, lui, reste en query string puisqu'il n'est pas dans un modèle.
+
+### Validation : ce qui a changé, et pourquoi c'est acceptable
+
+Toutes les règles de validation qui existaient avant existent toujours (isbn = 13 caractères, année pas dans le futur, catégorie valide, au moins 1 exemplaire, email valide, type valide). Ce qui change, c'est :
+- le **code HTTP** : les erreurs qui étaient en 400 fait à la main passent en 422 (le code standard de FastAPI/Pydantic pour une erreur de validation sur le corps de la requête) ;
+- le **format du message** : avant c'était `{"detail": "un message en français"}`, maintenant c'est le format détaillé de Pydantic avec le nom du champ, le type d'erreur, etc.
+- pour l'email, j'ai remplacé le test `"@" in email and "." in email` par `EmailStr` de Pydantic, qui est une vraie validation d'adresse email (plus stricte, donc plus fiable) au lieu d'un test très approximatif.
+
+J'ai testé chaque cas d'erreur un par un (voir les commandes dans mes notes de test) pour vérifier qu'ils sont toujours bien bloqués, juste avec un code et un message différents. C'est exactement ce que le README autorise à l'étape 1 : *"seuls les codes de statut et les messages d'erreur de validation peuvent évoluer, à condition de les justifier"* - ce que je viens de faire ici.

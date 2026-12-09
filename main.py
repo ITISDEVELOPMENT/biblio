@@ -1,9 +1,112 @@
 from fastapi import FastAPI, HTTPException
 from datetime import date, timedelta
+from enum import Enum
+from typing import Optional
+from pydantic import BaseModel, Field, EmailStr, field_validator
 
 app = FastAPI()
 
 CLE_ADMIN = "secret-biblio"
+
+
+# ---------------------------------------------------------------------
+# MODÈLES (étape 1)
+# ---------------------------------------------------------------------
+# Un modèle par usage (création / modification / réponse) et pas un seul
+# modèle réutilisé partout, parce que la forme des données n'est pas la
+# même selon le moment : à la création il n'y a pas encore de "id" ni de
+# "disponibles" (calculé), et à la modification tous les champs doivent
+# pouvoir être absents (on ne modifie que ce qu'on envoie).
+# Voir ANALYSE.md étape 1 pour la justification complète.
+
+class CategorieLivre(str, Enum):
+    roman = "roman"
+    informatique = "informatique"
+    histoire = "histoire"
+    sciences = "sciences"
+
+
+class TypeMembre(str, Enum):
+    etudiant = "etudiant"
+    enseignant = "enseignant"
+
+
+class LivreCreate(BaseModel):
+    titre: str = Field(min_length=1)
+    auteur: str = Field(min_length=1)
+    isbn: str = Field(min_length=13, max_length=13)
+    annee: int
+    categorie: CategorieLivre
+    exemplaires: int = Field(ge=1)
+
+    @field_validator("annee")
+    @classmethod
+    def annee_pas_dans_le_futur(cls, valeur):
+        if valeur > date.today().year:
+            raise ValueError("Année invalide")
+        return valeur
+
+
+class LivreUpdate(BaseModel):
+    titre: Optional[str] = Field(default=None, min_length=1)
+    auteur: Optional[str] = Field(default=None, min_length=1)
+    annee: Optional[int] = None
+    categorie: Optional[CategorieLivre] = None
+    exemplaires: Optional[int] = Field(default=None, ge=1)
+
+    @field_validator("annee")
+    @classmethod
+    def annee_pas_dans_le_futur(cls, valeur):
+        if valeur is not None and valeur > date.today().year:
+            raise ValueError("Année invalide")
+        return valeur
+
+
+class LivreResponse(BaseModel):
+    id: str
+    titre: str
+    auteur: str
+    isbn: str
+    annee: int
+    categorie: CategorieLivre
+    exemplaires: int
+    disponibles: int
+
+
+class MembreCreate(BaseModel):
+    nom: str = Field(min_length=1)
+    prenom: str = Field(min_length=1)
+    email: EmailStr
+    type: TypeMembre
+
+
+class MembreResponse(BaseModel):
+    id: str
+    nom: str
+    prenom: str
+    email: EmailStr
+    type: TypeMembre
+    penalite: float
+
+
+class EmpruntCreate(BaseModel):
+    idMembre: str
+    idLivre: str
+
+
+class EmpruntResponse(BaseModel):
+    id: str
+    idLivre: str
+    idMembre: str
+    date_emprunt: str
+    date_retour_prevue: str
+    date_retour: Optional[str] = None
+
+
+class RetourResponse(BaseModel):
+    emprunt: EmpruntResponse
+    jours_de_retard: int
+    penalite: float
 
 # ---------------------------------------------------------------------
 # DONNÉES (en mémoire)
@@ -44,7 +147,7 @@ def root():
 
 
 ### LIVRES
-@app.get("/livres", tags=["livres"])
+@app.get("/livres", tags=["livres"], response_model=list[LivreResponse])
 def lister_livres(skip: int = 0, limit: int = 10):
     if skip < 0:
         raise HTTPException(status_code=400, detail="skip doit être >= 0")
@@ -74,8 +177,8 @@ def rechercher_livres(titre=None, auteur=None, categorie=None):
     return resultat
 
 
-@app.get("/livres/{idLivre}", tags=["livres"])
-def lister_livres_par_id(idLivre):
+@app.get("/livres/{idLivre}", tags=["livres"], response_model=LivreResponse)
+def lister_livres_par_id(idLivre: str):
     for livre in LIVRES:
         if livre["id"] == idLivre:
             en_cours = 0
@@ -87,56 +190,42 @@ def lister_livres_par_id(idLivre):
 
 
 @app.post("/livres", tags=["livres"])
-def ajouter_livre(cle, titre, auteur, isbn, annee: int, categorie, exemplaires: int):
+def ajouter_livre(livre: LivreCreate, cle: str):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
-    if len(isbn) != 13:
-        raise HTTPException(status_code=400, detail="L'ISBN doit faire 13 caractères")
-    if annee > date.today().year:
-        raise HTTPException(status_code=400, detail="Année invalide")
-    if categorie not in ["roman", "informatique", "histoire", "sciences"]:
-        raise HTTPException(status_code=400, detail="Catégorie inconnue")
-    if exemplaires < 1:
-        raise HTTPException(status_code=400, detail="Il faut au moins 1 exemplaire")
-    livre = {
+    nouveau_livre = {
         "id": f"L{len(LIVRES) + 1:03d}",
-        "titre": titre,
-        "auteur": auteur,
-        "isbn": isbn,
-        "annee": annee,
-        "categorie": categorie,
-        "exemplaires": exemplaires,
+        "titre": livre.titre,
+        "auteur": livre.auteur,
+        "isbn": livre.isbn,
+        "annee": livre.annee,
+        "categorie": livre.categorie.value,
+        "exemplaires": livre.exemplaires,
     }
-    LIVRES.append(livre)
-    return livre
+    LIVRES.append(nouveau_livre)
+    return nouveau_livre
 
 
 @app.put("/livres/{idLivre}", tags=["livres"])
-def modifier_livre(idLivre, cle, titre=None, auteur=None, annee: int = None, categorie=None, exemplaires: int = None):
+def modifier_livre(idLivre: str, livre: LivreUpdate, cle: str):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
     livre_trouve = None
-    for livre in LIVRES:
-        if livre["id"] == idLivre:
-            livre_trouve = livre
+    for item in LIVRES:
+        if item["id"] == idLivre:
+            livre_trouve = item
     if livre_trouve is None:
         raise HTTPException(status_code=404, detail=f"Livre {idLivre} introuvable")
-    if annee is not None and annee > date.today().year:
-        raise HTTPException(status_code=400, detail="Année invalide")
-    if categorie is not None and categorie not in ["roman", "informatique", "histoire", "sciences"]:
-        raise HTTPException(status_code=400, detail="Catégorie inconnue")
-    if exemplaires is not None and exemplaires < 1:
-        raise HTTPException(status_code=400, detail="Il faut au moins 1 exemplaire")
-    if titre is not None:
-        livre_trouve["titre"] = titre
-    if auteur is not None:
-        livre_trouve["auteur"] = auteur
-    if annee is not None:
-        livre_trouve["annee"] = annee
-    if categorie is not None:
-        livre_trouve["categorie"] = categorie
-    if exemplaires is not None:
-        livre_trouve["exemplaires"] = exemplaires
+    if livre.titre is not None:
+        livre_trouve["titre"] = livre.titre
+    if livre.auteur is not None:
+        livre_trouve["auteur"] = livre.auteur
+    if livre.annee is not None:
+        livre_trouve["annee"] = livre.annee
+    if livre.categorie is not None:
+        livre_trouve["categorie"] = livre.categorie.value
+    if livre.exemplaires is not None:
+        livre_trouve["exemplaires"] = livre.exemplaires
     return livre_trouve
 
 
@@ -158,8 +247,8 @@ def supprimer_livre(idLivre, cle):
 
 
 ### MEMBRES
-@app.get("/membres", tags=["membres"])
-def lister_membres(cle, skip: int = 0, limit: int = 10):
+@app.get("/membres", tags=["membres"], response_model=list[MembreResponse])
+def lister_membres(cle: str, skip: int = 0, limit: int = 10):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
     if skip < 0:
@@ -169,8 +258,8 @@ def lister_membres(cle, skip: int = 0, limit: int = 10):
     return MEMBRES[skip: skip + limit]
 
 
-@app.get("/membres/{idMembre}", tags=["membres"])
-def lister_membres_par_id(idMembre, cle):
+@app.get("/membres/{idMembre}", tags=["membres"], response_model=MembreResponse)
+def lister_membres_par_id(idMembre: str, cle: str):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
     for membre in MEMBRES:
@@ -179,30 +268,26 @@ def lister_membres_par_id(idMembre, cle):
     raise HTTPException(status_code=404, detail=f"Membre {idMembre} introuvable")
 
 
-@app.post("/membres", tags=["membres"])
-def inscrire_membre(nom, prenom, email, type):
-    if "@" not in email or "." not in email:
-        raise HTTPException(status_code=400, detail="Email invalide")
-    if type not in ["etudiant", "enseignant"]:
-        raise HTTPException(status_code=400, detail="Le type doit être etudiant ou enseignant")
-    for membre in MEMBRES:
-        if membre["email"] == email:
+@app.post("/membres", tags=["membres"], response_model=MembreResponse)
+def inscrire_membre(membre: MembreCreate):
+    for m in MEMBRES:
+        if m["email"] == membre.email:
             raise HTTPException(status_code=409, detail="Email déjà utilisé")
-    membre = {
+    nouveau_membre = {
         "id": f"M{len(MEMBRES) + 1:03d}",
-        "nom": nom,
-        "prenom": prenom,
-        "email": email,
-        "type": type,
+        "nom": membre.nom,
+        "prenom": membre.prenom,
+        "email": membre.email,
+        "type": membre.type.value,
         "penalite": 0.0,
     }
-    MEMBRES.append(membre)
-    return membre
+    MEMBRES.append(nouveau_membre)
+    return nouveau_membre
 
 
 ### EMPRUNTS
-@app.get("/emprunts/moi", tags=["emprunts"])
-def mes_emprunts(idMembre):
+@app.get("/emprunts/moi", tags=["emprunts"], response_model=list[EmpruntResponse])
+def mes_emprunts(idMembre: str):
     membre_trouve = None
     for membre in MEMBRES:
         if membre["id"] == idMembre:
@@ -216,8 +301,10 @@ def mes_emprunts(idMembre):
     return resultat
 
 
-@app.post("/emprunts", tags=["emprunts"])
-def emprunter_livre(idMembre, idLivre):
+@app.post("/emprunts", tags=["emprunts"], response_model=EmpruntResponse)
+def emprunter_livre(emprunt_demande: EmpruntCreate):
+    idMembre = emprunt_demande.idMembre
+    idLivre = emprunt_demande.idLivre
     membre_trouve = None
     for membre in MEMBRES:
         if membre["id"] == idMembre:
@@ -260,8 +347,8 @@ def emprunter_livre(idMembre, idLivre):
     return emprunt
 
 
-@app.post("/emprunts/{idEmprunt}/retour", tags=["emprunts"])
-def retourner_livre(idEmprunt, idMembre):
+@app.post("/emprunts/{idEmprunt}/retour", tags=["emprunts"], response_model=RetourResponse)
+def retourner_livre(idEmprunt: str, idMembre: str):
     membre_trouve = None
     for membre in MEMBRES:
         if membre["id"] == idMembre:
