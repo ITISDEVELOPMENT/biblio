@@ -119,3 +119,51 @@ Avec un seul modèle, on aurait soit des champs obligatoires qui gênent (id à 
 - `GET /livres/recherche?categorie=bd` renvoie 422 au lieu de `[]`, car la catégorie est maintenant une liste fermée.
 
 **Effet de bord remarqué** : à cette étape, le corps JSON est validé **avant** que la fonction vérifie la clé admin ou l'existence du livre. Exemple : `PUT /livres/L999` avec `{"exemplaires": 0}` renvoie 422 au lieu de 404. Ce problème est corrigé à l'étape 3 (les dépendances sont exécutées avant la validation du corps).
+
+---
+
+## Étape 2 — Découper l'application
+
+### Arborescence (dessinée avant de la créer)
+
+```
+biblio/                      ← racine du dépôt
+├── main.py                  ← point d'entrée : crée l'app et branche les routeurs, c'est tout
+├── requirements.txt
+├── ANALYSE.md
+└── biblio/                  ← le code de l'application
+    ├── config.py            ← TOUTES les règles de la bibliothèque (durée, pénalité, limites…)
+    ├── data.py              ← les données en mémoire (LIVRES, MEMBRES, EMPRUNTS)
+    ├── models/              ← la FORME des données (Pydantic)
+    │   ├── livre.py
+    │   ├── membre.py
+    │   ├── emprunt.py
+    │   └── commun.py        ← Message, Statistiques…
+    ├── services/            ← la logique métier réutilisable, sans HTTP
+    │   ├── livres.py        ← trouver_livre, nb_exemplaires_empruntes…
+    │   ├── membres.py
+    │   └── emprunts.py      ← calcul du retard et de la pénalité
+    └── routers/             ← les ROUTES, un fichier par ressource
+        ├── racine.py        ← GET /
+        ├── livres.py
+        ├── membres.py
+        ├── emprunts.py      ← un bug sur les emprunts ? c'est ici
+        └── stats.py
+```
+
+- Un bug sur les emprunts → `routers/emprunts.py` (la route) ou `services/emprunts.py` (le calcul).
+- Une règle à changer (21 jours, 4 emprunts max…) → **uniquement** `config.py`.
+- `main.py` ne contient plus aucune route : il crée l'application et appelle `include_router`.
+- Dans `/docs`, chaque routeur a un `tag` (livres, membres, emprunts, stats) avec une description (`openapi_tags` dans `main.py`) : les routes d'une même ressource sont regroupées.
+
+`main.py` reste à la racine pour que la commande `uvicorn main:app --reload` du README fonctionne toujours. Le package s'appelle `biblio` (et pas `app`) pour ne pas confondre avec la variable `app` de `main.py`.
+
+### Problème rencontré : où mettre le code partagé entre plusieurs routeurs ?
+
+En découpant, la fonction « trouver un livre par son id » et le « comptage des exemplaires empruntés » étaient nécessaires à la fois dans `routers/livres.py` **et** dans `routers/emprunts.py` (pour emprunter, il faut vérifier que le livre existe et qu'il reste un exemplaire) et dans `routers/stats.py`.
+
+Ma première idée était d'importer ces fonctions depuis `routers/livres.py` dans `routers/emprunts.py`. Problème : un routeur dépendrait d'un autre routeur, et dès que `livres.py` aurait besoin de quelque chose dans `emprunts.py` (ex. pour savoir si un livre est emprunté avant de le supprimer), on obtiendrait un **import circulaire** (`ImportError`).
+
+**Solution** : créer un dossier `services/` qui contient la logique métier **sans aucune notion HTTP** (pas de `HTTPException`, pas de routes). Les routeurs importent les services, les services importent seulement `data.py` et `config.py`. Les imports vont toujours dans le même sens (routers → services → data/config), donc pas de cycle.
+
+Deuxième point d'attention : les listes `LIVRES`, `MEMBRES`, `EMPRUNTS` sont importées dans plusieurs fichiers. Ça marche parce qu'on les modifie **sur place** (`append`, `remove`, `update`). Si un module faisait `LIVRES = [...]`, il créerait une nouvelle liste que les autres modules ne verraient pas.
