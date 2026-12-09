@@ -111,3 +111,41 @@ Toutes les règles de validation qui existaient avant existent toujours (isbn = 
 - pour l'email, j'ai remplacé le test `"@" in email and "." in email` par `EmailStr` de Pydantic, qui est une vraie validation d'adresse email (plus stricte, donc plus fiable) au lieu d'un test très approximatif.
 
 J'ai testé chaque cas d'erreur un par un (voir les commandes dans mes notes de test) pour vérifier qu'ils sont toujours bien bloqués, juste avec un code et un message différents. C'est exactement ce que le README autorise à l'étape 1 : *"seuls les codes de statut et les messages d'erreur de validation peuvent évoluer, à condition de les justifier"* - ce que je viens de faire ici.
+
+## Étape 2 - Découpage en projet
+
+### Arborescence proposée (avant de la créer)
+
+En regardant un autre petit projet FastAPI du même genre fait par l'organisation (dépôt `data`, une API de capteurs de ruches), j'ai vu qu'ils utilisent une organisation assez simple, en français, que je reprends pour rester cohérente avec ce qui est probablement attendu dans ce cours :
+
+```
+biblio/
+├── main.py                # crée l'app FastAPI et inclut les routeurs, c'est tout
+├── data.py                 # données en mémoire (LIVRES, MEMBRES, EMPRUNTS)
+│                           # + constantes métier (CLE_ADMIN, durée d'emprunt,
+│                           # pénalité de retard, limites d'emprunt, pagination)
+├── modeles.py               # enums + modèles Pydantic (étape 1)
+└── routeurs/
+    ├── __init__.py
+    ├── apitest.py            # la route "/"
+    ├── livres.py
+    ├── membres.py
+    ├── emprunts.py
+    └── stats.py
+```
+
+Je ne crée pas encore `dependances.py` (prévu dans le modèle `data/`) : à ce stade il serait vide puisque les dépendances FastAPI arrivent à l'étape 3. Je préfère l'ajouter quand il aura vraiment un contenu plutôt que de committer un fichier vide juste pour "faire comme le modèle".
+
+Je mets `/stats` et `/` dans leur propre routeur même s'ils ne correspondent pas à une ressource au sens strict (livre/membre/emprunt), parce qu'ils ont chacun leur propre tag dans l'API actuelle (`apiTest` et `stats`) - les regrouper ailleurs aurait mélangé des tags différents dans un même fichier.
+
+### Centraliser les règles métier
+
+Je mets toutes les constantes métier (`CLE_ADMIN`, durée d'emprunt, pénalité par jour de retard, limites d'emprunt par type de membre, limite de pagination) en haut de `data.py`, à côté des données qu'elles concernent. Avant, ces valeurs étaient écrites en dur directement dans chaque fonction de route (cf étape 0 point 4). Maintenant, pour passer à 21 jours d'emprunt par exemple, il y a une seule constante à changer (`DUREE_EMPRUNT_JOURS`), peu importe combien de routes s'en servent un jour.
+
+J'ai aussi remplacé le `if/else` qui choisissait 3 ou 5 emprunts max selon le type de membre par un dictionnaire `MAX_EMPRUNTS_PAR_TYPE = {"etudiant": 3, "enseignant": 5}`. Ça revient au même, mais ça centralise aussi cette règle avec les autres au lieu de la laisser dans la logique de la route `emprunter_livre`.
+
+### Problème rencontré et solution
+
+En découpant `/livres/recherche` et `/livres/{idLivre}` dans `routeurs/livres.py`, j'ai fait attention à **garder le même ordre de déclaration** qu'avant : `recherche` doit être déclaré avant `{idLivre}`. FastAPI (comme Starlette derrière) teste les routes dans l'ordre où elles sont enregistrées, donc si `{idLivre}` était déclaré en premier, un appel à `GET /livres/recherche` serait capturé par la route `{idLivre}` (en traitant "recherche" comme un id de livre), et renverrait une 404 "Livre recherche introuvable" au lieu de faire une recherche. Ce n'était pas un problème dans le fichier d'origine puisque tout était à plat dans le même fichier, dans le bon ordre - mais en répartissant le code dans plusieurs fichiers il fallait vérifier que je ne changeais pas cet ordre par accident. J'ai testé `GET /livres/recherche?categorie=roman` après coup pour m'assurer qu'elle renvoyait bien une liste de livres, pas une 404.
+
+Deuxième petit problème, plus bête : après avoir déplacé la validation de l'année dans `modeles.py` (étape 1), j'avais laissé `from datetime import date` inutilisé en haut de `routeurs/livres.py` - un import mort qui ne servait plus à rien une fois le code déplacé. Je l'ai supprimé en relisant le fichier.
