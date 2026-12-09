@@ -38,8 +38,8 @@ def chercher(elements: list[dict], identifiant: str) -> dict | None:
     return None
 
 
+# Nombre d'emprunts pas encore rendus pour un livre
 def compter_emprunts_en_cours(idLivre: str) -> int:
-    """Nombre d'emprunts pas encore rendus pour un livre."""
     en_cours = 0
     for emprunt in EMPRUNTS:
         if emprunt["idLivre"] == idLivre and emprunt["date_retour"] is None:

@@ -2,35 +2,19 @@
 
 ## Étape 1 - Décrire les données (Pydantic)
 
-Les modèles sont dans `modeles.py`.
+Les modèles sont dans `app/modeles.py`. Pour les livres j'en ai fait 4 :
 
-### Nombre de modèles pour la ressource Livre
+- `LivreCreation` : pour créer, tout est obligatoire mais pas d'`id` (c'est le serveur qui le donne)
+- `LivreModification` : pour modifier, tout est optionnel pour changer juste un champ, et pas d'`isbn`
+- `LivreReponse` : ce qu'on renvoie, avec l'`id`
+- `LivreDetailReponse` : pareil avec `disponibles` en plus, qui est calculé donc jamais envoyé par le client
 
-J'ai fait 4 modèles pour les livres, parce que les données ne sont pas les mêmes selon ce qu'on fait :
+Avec un seul modèle il aurait fallu tout mettre en optionnel, et je perdais la validation à la création.
 
-- `LivreCreation` : ce qu'on envoie pour créer un livre. Tous les champs sont obligatoires mais il y a pas d'`id`, c'est le serveur qui le donne.
-- `LivreModification` : ce qu'on envoie pour modifier un livre. Tout est optionnel pour pouvoir changer juste un champ (ex : juste le titre), et il y a pas d'`isbn` parce que l'ancienne route ne permettait pas de le modifier.
-- `LivreReponse` : ce que l'API renvoie, donc avec l'`id` en plus.
-- `LivreDetailReponse` : pareil mais avec `disponibles` en plus. C'est un champ calculé (exemplaires - emprunts en cours), le client doit jamais l'envoyer, donc il est que dans la réponse.
-
-Si j'avais fait un seul modèle, j'aurais dû tout mettre en optionnel pour que ça marche dans tous les cas, et j'aurais perdu la validation à la création.
-
-### Où sont passées les règles de validation
-
-- isbn de 13 caractères : `Field(min_length=13, max_length=13)`
-- année pas dans le futur : `Field(le=date.today().year)`
-- `exemplaires >= 1` : `Field(ge=1)`
-- catégorie : `Enum` `Categorie`
-- type de membre : `Enum` `TypeMembre`
-- email : `Field(pattern=...)`
-- `skip` et `limit` : `Query(ge=0)` et `Query(ge=1, le=50)`
-
-### Ce qui change pour l'utilisateur
-
-- Les données pour créer / modifier un livre et inscrire un membre passent maintenant dans le body en JSON et plus dans l'URL. Les URL restent les mêmes.
-- Les erreurs de validation renvoient une 422 au lieu d'une 400. C'est le code standard de FastAPI quand les données reçues sont pas valides, et le message liste toutes les erreurs d'un coup au lieu d'une seule.
-- L'email est un peu plus strict : le `.` doit être après le `@` (avant `"@."` passait).
-
+Ce qui change pour l'utilisateur :
+- les données de création / modification passent dans le body en JSON et plus dans l'URL (les URL restent les mêmes)
+- les erreurs de validation renvoient une 422 au lieu d'une 400, c'est le code standard de FastAPI et on voit toutes les erreurs d'un coup
+- l'email est un peu plus strict, le `.` doit être après le `@`
 
 
 ## Étape 2 - Découper l'application
@@ -79,3 +63,20 @@ Les dépendances sont dans `app/dependances.py`.
 La protection admin est mise sur tout le routeur `/stats` avec `APIRouter(..., dependencies=[Depends(verifier_admin)])`, donc si j'ajoute une nouvelle route de stats elle est protégée direct, je peux pas oublier.
 
 Le comptage des emprunts en cours d'un livre n'est pas une dépendance parce qu'il ne dépend pas de la requête, c'est juste un calcul. J'en ai fait une fonction `compter_emprunts_en_cours` dans `data.py`.
+
+
+## Étape 4 - Prouver que rien n'est cassé
+
+J'ai testé les mêmes requêtes sur le `main.py` d'origine et sur la version refactorisée. Avant, les données du POST /livres passaient dans l'URL, après elles sont dans le body en JSON.
+
+| # | Requête | Avant | Après |
+|---|---|---|---|
+| 1 | GET /livres/L001 | 200, le livre avec `disponibles: 2` | 200, pareil |
+| 2 | POST /emprunts?idMembre=M004&idLivre=L004 | 200, emprunt E006 avec retour prévu dans 14 jours | 200, pareil |
+| 3 | POST /livres?cle=secret-biblio avec `categorie: "bd"` | 400 "Catégorie inconnue" | 422, Pydantic donne la liste des catégories possibles |
+| 4 | GET /livres?limit=51 | 400 "limit doit être entre 1 et 50" | 422 "Input should be less than or equal to 50" |
+| 5 | DELETE /livres/L001?cle=secret-biblio | 409 "Ce livre est actuellement emprunté" | 409, pareil |
+| 6 | POST /emprunts/E002/retour?idMembre=M003 | 403 "Cet emprunt n'est pas le vôtre" | 403, pareil |
+| 7 | GET /stats?cle=mauvaise | 401 "Clé admin invalide" | 401, pareil |
+
+Les seules différences sont les 400 qui deviennent des 422 sur les erreurs de validation (tests 3 et 4), c'est voulu depuis l'étape 1. Tout le reste répond pareil.
