@@ -194,3 +194,46 @@ Toutes les dépendances sont dans `biblio/dependencies.py`.
 - **Un même paramètre, deux origines** : `livre_existant(idLivre: str)` lit `idLivre` dans le **chemin** pour `/livres/{idLivre}` et dans la **query string** pour `POST /emprunts?idLivre=…`. FastAPI choisit tout seul selon l'URL de la route.
 - **Ordre des erreurs conservé** : dans `POST /emprunts`, je déclare `livre_existant` **avant** `membre_autorise_a_emprunter` pour garder l'ordre d'origine (404 livre introuvable avant 403 pénalité). Et comme les dépendances sont exécutées **avant** la validation du corps JSON, l'effet de bord de l'étape 1 a disparu : une mauvaise clé renvoie de nouveau 401 même si les données sont invalides, et un livre inexistant renvoie 404.
 - La pagination utilise maintenant `Query(ge=0)` / `Query(ge=1, le=PAGINATION_LIMIT_MAX)` : les erreurs passent de 400 à 422, comme pour les autres validations (même justification qu'à l'étape 1).
+
+---
+
+## Étape 4 — Prouver que rien n'est cassé
+
+Les scénarios ont été joués sur le code d'origine (**avant**) et sur le code final (**après**). Ils sont aussi automatisés dans `tests/test_api.py` (25 tests) :
+
+```bash
+pip install -r requirements.txt
+python -m pytest -v
+```
+
+> « Avant », les données de création étaient passées en paramètres d'URL ; « après », en corps JSON (voir étape 1). Les URL sont identiques.
+
+### Cas qui fonctionnent
+
+| # | Requête | Avant | Après |
+|---|---|---|---|
+| 1 | `GET /livres?skip=0&limit=2` | 200, L001 et L002 avec `disponibles` (L001 : 2) | 200, identique |
+| 2 | `POST /livres?cle=secret-biblio` avec Dune (ISBN 13 car., roman, 2 ex.) | 200, livre `L009` créé | 200, identique |
+| 3 | `POST /emprunts/E002/retour?idMembre=M001` (6 jours de retard) | 200, `jours_de_retard: 6`, `penalite: 3.0` | 200, identique |
+| 4 | `GET /stats?cle=secret-biblio` | 200, 3 emprunts en cours, top 1 = Clean Code (2) | 200, identique |
+
+### Cas d'erreur
+
+| # | Requête | Avant | Après |
+|---|---|---|---|
+| 5 | `POST /livres?cle=mauvaise` | 401 « Clé admin invalide » | 401, identique |
+| 6 | `GET /membres` (sans `cle`) | 422 « Field required » | 422, identique |
+| 7 | `GET /livres/L999` | 404 « Livre L999 introuvable » | 404, identique |
+| 8 | `POST /livres` avec `exemplaires: "trois"` | 422 « valid integer » | 422, identique |
+| 9 | `POST /livres` avec un ISBN de 12 caractères | 400 « L'ISBN doit faire 13 caractères » | **422** « at least 13 characters » *(changement justifié, étape 1)* |
+| 10 | `POST /livres` avec `categorie: "bd"` | 400 « Catégorie inconnue » | **422** avec la liste des catégories autorisées |
+| 11 | `GET /livres?limit=100` | 400 « limit doit être entre 1 et 50 » | **422** « less than or equal to 50 » |
+| 12 | `POST /membres` avec `alice@univ.fr` (déjà pris) | 409 « Email déjà utilisé » | 409, identique |
+| 13 | `GET /emprunts/moi?idMembre=M999` | 401 « Membre inconnu » | 401, identique |
+| 14 | `POST /emprunts?idMembre=M002&idLivre=L002` (M002 a une pénalité) | 403 « Pénalité impayée » | 403, identique |
+| 15 | `POST /emprunts?idMembre=M002&idLivre=L999` (pénalité + livre inexistant) | 404 (le livre est vérifié en premier) | 404, identique (ordre conservé) |
+| 16 | `POST /emprunts?idMembre=M004&idLivre=L005` (1 seul ex., déjà emprunté) | 409 « Plus d'exemplaire disponible » | 409, identique |
+| 17 | `POST /emprunts/E001/retour?idMembre=M003` (emprunt de M001) | 403 « Cet emprunt n'est pas le vôtre » | 403, identique |
+| 18 | `DELETE /livres/L001?cle=secret-biblio` (emprunté) | 409 « Ce livre est actuellement emprunté » | 409, identique |
+
+**Bilan** : toutes les réponses sont identiques, sauf les erreurs de **validation de format** qui passent de 400 à 422 (règle 1 du TP, justifié à l'étape 1).
