@@ -1,0 +1,8 @@
+CLE_ADMIN = "secret-biblio"
+
+DUREE_EMPRUNT_JOURS = 14
+QUOTA_EMPRUNTS = {"etudiant": 3, "enseignant": 5}
+PENALITE_PAR_JOUR = 0.5
+
+LIMITE_DEFAUT = 10
+LIMITE_MAX = 50
