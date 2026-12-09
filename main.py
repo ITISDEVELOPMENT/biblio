@@ -1,5 +1,6 @@
 from fastapi import FastAPI, HTTPException
 from datetime import date, timedelta
+from modeles import Categorie, TypeMembre, LivreCreation, LivreModification, LivreReponse, LivreDetailReponse, MessageReponse, MembreCreation, MembreReponse, EmpruntReponse,RetourReponse, TopLivre, StatsReponse
 
 app = FastAPI()
 
@@ -44,7 +45,7 @@ def root():
 
 
 ### LIVRES
-@app.get("/livres", tags=["livres"])
+@app.get("/livres", tags=["livres"], response_model=list[LivreDetailReponse])
 def lister_livres(skip: int = 0, limit: int = 10):
     if skip < 0:
         raise HTTPException(status_code=400, detail="skip doit être >= 0")
@@ -60,7 +61,7 @@ def lister_livres(skip: int = 0, limit: int = 10):
     return resultat[skip: skip + limit]
 
 
-@app.get("/livres/recherche", tags=["livres"])
+@app.get("/livres/recherche", tags=["livres"], response_model=list[LivreReponse])
 def rechercher_livres(titre=None, auteur=None, categorie=None):
     resultat = []
     for livre in LIVRES:
@@ -74,7 +75,7 @@ def rechercher_livres(titre=None, auteur=None, categorie=None):
     return resultat
 
 
-@app.get("/livres/{idLivre}", tags=["livres"])
+@app.get("/livres/{idLivre}", tags=["livres"], response_model=LivreDetailReponse)
 def lister_livres_par_id(idLivre):
     for livre in LIVRES:
         if livre["id"] == idLivre:
@@ -86,7 +87,7 @@ def lister_livres_par_id(idLivre):
     raise HTTPException(status_code=404, detail=f"Livre {idLivre} introuvable")
 
 
-@app.post("/livres", tags=["livres"])
+@app.post("/livres", tags=["livres"], response_model=LivreReponse)
 def ajouter_livre(cle, titre, auteur, isbn, annee: int, categorie, exemplaires: int):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
@@ -111,7 +112,7 @@ def ajouter_livre(cle, titre, auteur, isbn, annee: int, categorie, exemplaires: 
     return livre
 
 
-@app.put("/livres/{idLivre}", tags=["livres"])
+@app.put("/livres/{idLivre}", tags=["livres"], response_model=LivreReponse)
 def modifier_livre(idLivre, cle, titre=None, auteur=None, annee: int = None, categorie=None, exemplaires: int = None):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
@@ -140,7 +141,7 @@ def modifier_livre(idLivre, cle, titre=None, auteur=None, annee: int = None, cat
     return livre_trouve
 
 
-@app.delete("/livres/{idLivre}", tags=["livres"])
+@app.delete("/livres/{idLivre}", tags=["livres"], response_model=MessageReponse)
 def supprimer_livre(idLivre, cle):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
@@ -158,7 +159,7 @@ def supprimer_livre(idLivre, cle):
 
 
 ### MEMBRES
-@app.get("/membres", tags=["membres"])
+@app.get("/membres", tags=["membres"], response_model=list[MembreReponse])
 def lister_membres(cle, skip: int = 0, limit: int = 10):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
@@ -169,7 +170,7 @@ def lister_membres(cle, skip: int = 0, limit: int = 10):
     return MEMBRES[skip: skip + limit]
 
 
-@app.get("/membres/{idMembre}", tags=["membres"])
+@app.get("/membres/{idMembre}", tags=["membres"], response_model=MembreReponse)
 def lister_membres_par_id(idMembre, cle):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
@@ -179,7 +180,7 @@ def lister_membres_par_id(idMembre, cle):
     raise HTTPException(status_code=404, detail=f"Membre {idMembre} introuvable")
 
 
-@app.post("/membres", tags=["membres"])
+@app.post("/membres", tags=["membres"], response_model=MembreReponse)
 def inscrire_membre(nom, prenom, email, type):
     if "@" not in email or "." not in email:
         raise HTTPException(status_code=400, detail="Email invalide")
@@ -201,7 +202,7 @@ def inscrire_membre(nom, prenom, email, type):
 
 
 ### EMPRUNTS
-@app.get("/emprunts/moi", tags=["emprunts"])
+@app.get("/emprunts/moi", tags=["emprunts"], response_model=list[EmpruntReponse])
 def mes_emprunts(idMembre):
     membre_trouve = None
     for membre in MEMBRES:
@@ -216,7 +217,7 @@ def mes_emprunts(idMembre):
     return resultat
 
 
-@app.post("/emprunts", tags=["emprunts"])
+@app.post("/emprunts", tags=["emprunts"], response_model=EmpruntReponse)
 def emprunter_livre(idMembre, idLivre):
     membre_trouve = None
     for membre in MEMBRES:
@@ -260,7 +261,7 @@ def emprunter_livre(idMembre, idLivre):
     return emprunt
 
 
-@app.post("/emprunts/{idEmprunt}/retour", tags=["emprunts"])
+@app.post("/emprunts/{idEmprunt}/retour", tags=["emprunts"], response_model=RetourReponse)
 def retourner_livre(idEmprunt, idMembre):
     membre_trouve = None
     for membre in MEMBRES:
@@ -290,7 +291,7 @@ def retourner_livre(idEmprunt, idMembre):
 
 
 ### STATISTIQUES
-@app.get("/stats", tags=["stats"])
+@app.get("/stats", tags=["stats"], response_model=StatsReponse)
 def statistiques(cle):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
