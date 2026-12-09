@@ -1,16 +1,15 @@
 from datetime import date
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends
 
-from data import LIVRES, MEMBRES, EMPRUNTS, CLE_ADMIN
+from data import LIVRES, MEMBRES, EMPRUNTS
+from dependances import verifier_cle_admin
 
 router = APIRouter(tags=["stats"])
 
 
-@router.get("/stats")
-def statistiques(cle: str):
-    if cle != CLE_ADMIN:
-        raise HTTPException(status_code=401, detail="Clé admin invalide")
+@router.get("/stats", dependencies=[Depends(verifier_cle_admin)])
+def statistiques():
     compteur = {}
     for emprunt in EMPRUNTS:
         if emprunt["idLivre"] in compteur:

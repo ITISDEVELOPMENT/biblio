@@ -149,3 +149,33 @@ J'ai aussi remplacé le `if/else` qui choisissait 3 ou 5 emprunts max selon le t
 En découpant `/livres/recherche` et `/livres/{idLivre}` dans `routeurs/livres.py`, j'ai fait attention à **garder le même ordre de déclaration** qu'avant : `recherche` doit être déclaré avant `{idLivre}`. FastAPI (comme Starlette derrière) teste les routes dans l'ordre où elles sont enregistrées, donc si `{idLivre}` était déclaré en premier, un appel à `GET /livres/recherche` serait capturé par la route `{idLivre}` (en traitant "recherche" comme un id de livre), et renverrait une 404 "Livre recherche introuvable" au lieu de faire une recherche. Ce n'était pas un problème dans le fichier d'origine puisque tout était à plat dans le même fichier, dans le bon ordre - mais en répartissant le code dans plusieurs fichiers il fallait vérifier que je ne changeais pas cet ordre par accident. J'ai testé `GET /livres/recherche?categorie=roman` après coup pour m'assurer qu'elle renvoyait bien une liste de livres, pas une 404.
 
 Deuxième petit problème, plus bête : après avoir déplacé la validation de l'année dans `modeles.py` (étape 1), j'avais laissé `from datetime import date` inutilisé en haut de `routeurs/livres.py` - un import mort qui ne servait plus à rien une fois le code déplacé. Je l'ai supprimé en relisant le fichier.
+
+## Étape 3 - Dépendances
+
+### Tableau répétition -> dépendance -> routes
+
+| Répétition relevée à l'étape 0 | Dépendance créée | Routes qui l'utilisent |
+|---|---|---|
+| Vérification `cle != CLE_ADMIN` copiée 6 fois | `verifier_cle_admin` | Groupe entier `router_admin` de `livres.py` (POST/PUT/DELETE), groupe entier `router_admin` de `membres.py` (GET liste, GET par id), et `GET /stats` |
+| Boucle "chercher un livre par id" (4 fois) | `obtenir_livre_existant` (idLivre en chemin) et `obtenir_livre_de_la_demande` (idLivre dans le corps de la requête) | `PUT /livres/{idLivre}`, `DELETE /livres/{idLivre}` pour la première ; `POST /emprunts` pour la deuxième |
+| Boucle "chercher un membre par id" (3 fois) | `membre_identifie` (idMembre en query) et `obtenir_membre_de_la_demande` (idMembre dans le corps) | `GET /emprunts/moi` et `POST /emprunts/{idEmprunt}/retour` pour la première ; `POST /emprunts` pour la deuxième |
+| Boucle "chercher un emprunt par id" + vérification que l'emprunt appartient au membre, dans `retourner_livre` | `recuperer_emprunt_du_membre` - celle-ci chaine `membre_identifie` pour savoir qui fait la demande avant de vérifier que l'emprunt lui appartient | `POST /emprunts/{idEmprunt}/retour` |
+
+Ça fait 6 dépendances au total, dont une qui en chaine une autre (`recuperer_emprunt_du_membre` dépend de `membre_identifie`), et deux qui sont posées sur un groupe entier de routes via `APIRouter(dependencies=[...])` plutôt que sur chaque route une par une.
+
+### Pourquoi deux routeurs par ressource (public / admin)
+
+Le problème qu'il fallait résoudre à l'étape 0 point 5, c'est qu'oublier le `if cle != CLE_ADMIN` sur une nouvelle route ne provoque aucune erreur, aucun avertissement. Pour vraiment éliminer ce risque, poser la dépendance route par route avec `Depends(...)` dans chaque fonction ne suffit pas, puisqu'on peut toujours en oublier une en écrivant une nouvelle route plus tard - exactement le même problème qu'avant, juste déplacé.
+
+La vraie solution, c'est de poser la dépendance au niveau du routeur avec `APIRouter(dependencies=[Depends(verifier_cle_admin)])`. Mais `/livres` et `/membres` mélangent des routes publiques et des routes admin (ex: n'importe qui peut consulter `/livres` ou s'inscrire via `POST /membres`, mais seul l'admin peut ajouter/modifier/supprimer un livre ou consulter la liste des membres). Je ne pouvais donc pas appliquer la dépendance sur un seul routeur "livres" qui contiendrait tout, ça aurait protégé des routes qui doivent rester publiques - un changement de comportement que je n'ai pas le droit de faire.
+
+J'ai donc séparé chaque ressource en deux `APIRouter` avec le même `prefix` (ex: `/livres`) : un routeur public sans dépendance, et un routeur admin avec `dependencies=[Depends(verifier_cle_admin)]` posée une fois pour tout le routeur. Les deux sont inclus dans `main.py` avec `app.include_router(...)`. Maintenant, si demain on ajoute une route de type "suppression" ou "modification" sur les livres, il suffit de la mettre dans `router_admin` et la protection est automatique - plus besoin de se souvenir d'ajouter le `if`.
+
+Pour `/stats`, une seule route, pas besoin d'un routeur entier : j'ai juste mis `dependencies=[Depends(verifier_cle_admin)]` directement dans le décorateur de la route.
+
+### Ce qui n'est pas devenu une dépendance, et pourquoi
+
+Je n'ai pas transformé en dépendance le calcul de `disponibles` (boucle qui compte les emprunts en cours pour un livre), ni les vérifications de pénalité/limite d'emprunts/disponibilité dans `emprunter_livre`. Deux raisons différentes :
+
+- Le calcul de `disponibles` est utilisé dans une boucle sur *tous* les livres (`GET /livres`) et pour un livre unique (`GET /livres/{id}`). Une dépendance FastAPI est faite pour résoudre *un* paramètre de requête (un id, une clé...) en une valeur, pas pour être appelée manuellement dans une boucle sur toute une liste. Ça ne correspond pas à ce que `Depends` est fait pour faire.
+- Les vérifications de pénalité, de limite d'emprunts et de disponibilité dans `emprunter_livre` n'étaient, en relisant l'étape 0, **pas dupliquées ailleurs dans le code** - elles n'apparaissent qu'une fois chacune. Le but des dépendances est d'éliminer les répétitions, pas de découper une fonction juste pour le principe. Je les ai laissées dans le corps de la route, mais réécrites pour utiliser les objets `membre`/`livre` déjà récupérés par les dépendances au lieu de refaire une recherche.

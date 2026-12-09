@@ -1,9 +1,16 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
-from data import LIVRES, EMPRUNTS, CLE_ADMIN, LIMITE_PAGINATION_MAX
+from data import LIVRES, EMPRUNTS, LIMITE_PAGINATION_MAX
+from dependances import verifier_cle_admin, obtenir_livre_existant
 from modeles import LivreCreate, LivreUpdate, LivreResponse
 
+# Routes publiques : pas besoin de clé admin pour consulter les livres
 router = APIRouter(prefix="/livres", tags=["livres"])
+
+# Routes réservées à l'admin : création/modification/suppression d'un livre
+# la dépendance est posée sur tout le routeur, pas route par route, donc
+# impossible d'oublier la vérification sur une nouvelle route ajoutée ici
+router_admin = APIRouter(prefix="/livres", tags=["livres"], dependencies=[Depends(verifier_cle_admin)])
 
 
 @router.get("", response_model=list[LivreResponse])
@@ -48,10 +55,8 @@ def lister_livres_par_id(idLivre: str):
     raise HTTPException(status_code=404, detail=f"Livre {idLivre} introuvable")
 
 
-@router.post("")
-def ajouter_livre(livre: LivreCreate, cle: str):
-    if cle != CLE_ADMIN:
-        raise HTTPException(status_code=401, detail="Clé admin invalide")
+@router_admin.post("")
+def ajouter_livre(livre: LivreCreate):
     nouveau_livre = {
         "id": f"L{len(LIVRES) + 1:03d}",
         "titre": livre.titre,
@@ -65,16 +70,8 @@ def ajouter_livre(livre: LivreCreate, cle: str):
     return nouveau_livre
 
 
-@router.put("/{idLivre}")
-def modifier_livre(idLivre: str, livre: LivreUpdate, cle: str):
-    if cle != CLE_ADMIN:
-        raise HTTPException(status_code=401, detail="Clé admin invalide")
-    livre_trouve = None
-    for item in LIVRES:
-        if item["id"] == idLivre:
-            livre_trouve = item
-    if livre_trouve is None:
-        raise HTTPException(status_code=404, detail=f"Livre {idLivre} introuvable")
+@router_admin.put("/{idLivre}")
+def modifier_livre(livre: LivreUpdate, livre_trouve: dict = Depends(obtenir_livre_existant)):
     if livre.titre is not None:
         livre_trouve["titre"] = livre.titre
     if livre.auteur is not None:
@@ -88,18 +85,10 @@ def modifier_livre(idLivre: str, livre: LivreUpdate, cle: str):
     return livre_trouve
 
 
-@router.delete("/{idLivre}")
-def supprimer_livre(idLivre: str, cle: str):
-    if cle != CLE_ADMIN:
-        raise HTTPException(status_code=401, detail="Clé admin invalide")
-    livre_trouve = None
-    for livre in LIVRES:
-        if livre["id"] == idLivre:
-            livre_trouve = livre
-    if livre_trouve is None:
-        raise HTTPException(status_code=404, detail=f"Livre {idLivre} introuvable")
+@router_admin.delete("/{idLivre}")
+def supprimer_livre(livre_trouve: dict = Depends(obtenir_livre_existant)):
     for emprunt in EMPRUNTS:
-        if emprunt["idLivre"] == idLivre and emprunt["date_retour"] is None:
+        if emprunt["idLivre"] == livre_trouve["id"] and emprunt["date_retour"] is None:
             raise HTTPException(status_code=409, detail="Ce livre est actuellement emprunté")
     LIVRES.remove(livre_trouve)
-    return {"message": f"Livre {idLivre} supprimé"}
+    return {"message": f"Livre {livre_trouve['id']} supprimé"}
