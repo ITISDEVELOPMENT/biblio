@@ -179,3 +179,57 @@ Je n'ai pas transformé en dépendance le calcul de `disponibles` (boucle qui co
 
 - Le calcul de `disponibles` est utilisé dans une boucle sur *tous* les livres (`GET /livres`) et pour un livre unique (`GET /livres/{id}`). Une dépendance FastAPI est faite pour résoudre *un* paramètre de requête (un id, une clé...) en une valeur, pas pour être appelée manuellement dans une boucle sur toute une liste. Ça ne correspond pas à ce que `Depends` est fait pour faire.
 - Les vérifications de pénalité, de limite d'emprunts et de disponibilité dans `emprunter_livre` n'étaient, en relisant l'étape 0, **pas dupliquées ailleurs dans le code** - elles n'apparaissent qu'une fois chacune. Le but des dépendances est d'éliminer les répétitions, pas de découper une fonction juste pour le principe. Je les ai laissées dans le corps de la route, mais réécrites pour utiliser les objets `membre`/`livre` déjà récupérés par les dépendances au lieu de refaire une recherche.
+
+## Étape 4 - Prouver que rien n'est cassé
+
+Pour avoir des résultats "avant" fiables (pas juste devinés en relisant le code), j'ai récupéré l'ancien `main.py` d'origine avec `git show 762b093:main.py` dans un dossier à part, je l'ai lancé sur un port différent, et j'ai tapé les mêmes requêtes dessus et sur le code actuel. Les deux serveurs tournaient avec des données fraîches (redémarrées), pour être sûre que les différences viennent bien du code et pas de données que j'aurais modifiées entre temps avec mes propres tests.
+
+### Scénario 1 - POST /livres avec une catégorie invalide
+
+Requête : `POST /livres?cle=secret-biblio` avec `categorie=magie` (avant : en query params, après : en JSON body, cf étape 1)
+
+- **Avant** : `400` - `{"detail":"Catégorie inconnue"}`
+- **Après** : `422` - message Pydantic détaillé listant les catégories valides (`roman`, `informatique`, `histoire`, `sciences`)
+- Toujours bloqué, code et message différents mais justifiés (cf étape 1 : erreur de validation, autorisé à changer)
+
+### Scénario 2 - POST /membres avec un email invalide
+
+Requête : `POST /membres` avec `email=pasunemail`
+
+- **Avant** : `400` - `{"detail":"Email invalide"}`
+- **Après** : `422` - message Pydantic (`EmailStr`) expliquant précisément ce qui manque (le `@`)
+- Toujours bloqué, validation plus précise qu'avant (l'ancien check `"@" in email and "." in email` aurait laissé passer un truc comme `"a@b.c"`)
+
+### Scénario 3 - POST /livres avec une année dans le futur
+
+Requête : `POST /livres?cle=secret-biblio` avec `annee=3000`
+
+- **Avant** : `400` - `{"detail":"Année invalide"}`
+- **Après** : `422` - message Pydantic qui contient tout de même le texte `"Année invalide"` (mon `field_validator` lève le même message, juste encapsulé dans le format d'erreur standard de Pydantic)
+- Toujours bloqué, message métier conservé
+
+### Scénario 4 - POST /livres avec une mauvaise clé admin
+
+Requête : `POST /livres?cle=mauvaise`
+
+- **Avant** : `401` - `{"detail":"Clé admin invalide"}`
+- **Après** : `401` - `{"detail":"Clé admin invalide"}` - **identique au caractère près**
+- Ce test est important : il prouve que remplacer le `if cle != CLE_ADMIN` recopié dans chaque fonction par une dépendance posée sur tout le routeur admin (étape 3) n'a rien changé du point de vue du client. C'est exactement ce que la règle n°1 du README demande.
+
+### Scénario 5 - GET /livres/recherche?categorie=roman (cas de succès)
+
+- **Avant** : `200` - liste des 3 livres de catégorie "roman" (Le Petit Prince, L'Étranger, 1984), sans le champ `disponibles`
+- **Après** : `200` - même liste, dans le même ordre, toujours sans `disponibles`
+- Réponse identique au caractère près. Je n'ai pas "corrigé" l'absence de `disponibles` sur cette route alors que je l'avais repérée comme bizarre à l'étape 1, exactement pour que ce test reste identique.
+
+### Scénario 6 - PUT /livres/{idLivre} modification partielle (cas de succès)
+
+Requête : `PUT /livres/L002` avec seulement `exemplaires=99` (pas les autres champs)
+
+- **Avant** : `200` - `{"id":"L002", ..., "exemplaires":99}`, les autres champs (titre, auteur, année, catégorie) inchangés
+- **Après** : `200` - exactement le même livre avec `exemplaires` à 99, les autres champs inchangés
+- Prouve que le modèle `LivreUpdate` (étape 1, tous les champs optionnels) reproduit bien le comportement de modification partielle de l'ancien code, malgré le passage de paramètres en query string à un corps JSON.
+
+### Bilan
+
+Sur les 6 scénarios (4 cas d'erreur + 2 cas de succès), aucune régression de comportement métier : tout ce qui devait être bloqué l'est toujours, tout ce qui devait réussir réussit toujours avec les mêmes données. Les seuls changements sont les codes et messages de validation (scénarios 1 à 3), explicitement autorisés par le README à condition d'être justifiés - ce que j'ai fait à chaque fois.
