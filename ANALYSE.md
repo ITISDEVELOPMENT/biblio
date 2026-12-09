@@ -59,3 +59,37 @@ Problèmes :
 Le mécanisme : un **copier-coller du même `if` en tête de chaque route**, la clé passée en clair dans l'URL.
 
 Si on oublie de la recopier dans une nouvelle route : **la route admin devient accessible à tout le monde, sans aucune erreur visible** - faille silencieuse. Rien ne garantit la protection à part la vigilance du développeur. (À noter : `POST /membres` ligne 183 n'a aucune garde - l'inscription est publique, ce qui est peut-être voulu.)
+
+## Étape 1 - Décrire les données (Pydantic)
+
+### Nombre de modèles : justification pour la ressource Livre
+
+J'ai choisi **4 modèles** pour Livre :
+
+| Modèle | Rôle | Pourquoi un modèle séparé |
+|---|---|---|
+| `LivreCreation` | corps de `POST /livres` | tous les champs obligatoires ; pas de `id` (généré par l'API) ni de `disponibles` (calculé) |
+| `LivreModification` | corps de `PUT /livres/{idLivre}` | modification partielle : tous les champs optionnels ; `isbn` absent car le PUT d'origine ne permettait pas de le changer |
+| `LivreReponse` | sortie de `POST`, `PUT` et `GET /livres/recherche` | contient `id`, pas de `disponibles` (la recherche ne le calculait pas) |
+| `LivreDispoReponse` | sortie de `GET /livres` et `GET /livres/{idLivre}` | hérite de `LivreReponse` et ajoute `disponibles`, calculé depuis les emprunts en cours |
+
+Un seul modèle aurait posé deux problèmes : imposer `id` et `disponibles` à la création (données que le client ne fournit pas), et autoriser la modification de `isbn` en PUT alors que la route d'origine ne le permettait pas. Mettre `disponibles` dans le modèle de base aurait cassé `/recherche`, qui retourne les livres sans ce champ.
+
+Les autres ressources suivent le même principe : `MembreCreation`/`MembreReponse`, `EmpruntCreation`/`EmpruntReponse`, plus `RetourReponse` (forme composée) et `StatsReponse`/`TopLivre` pour `/stats`.
+
+### Règles de validation déplacées dans les modèles
+
+- ISBN : 13 chiffres via `pattern` (était : 13 caractères).
+- année ≤ année courante via `Field(le=ANNEE_MAX)` (était : comparaison manuelle).
+- categorie et type de membre : enums `Categorie` et `TypeMembre` (étaient : listes de chaînes en dur).
+- exemplaires ≥ 1 via `Field(ge=1)`.
+- email : `EmailStr` (était : test "contient @ et ." qui acceptait `a@b`).
+- nom, prenom, titre, auteur : `min_length=1`.
+- pagination : `Query(ge=0)` / `Query(ge=1, le=50)` dans la signature au lieu de `if` manuels.
+- Restées dans les routes car ce sont des règles métier, pas du format : unicité de l'email (409), existence du livre/membre/emprunt (404), pénalité impayée (403), quota d'emprunts (403), disponibilité (409), garde admin (401).
+
+### Changements de comportement justifiés (règle 1 du TP)
+
+- Les erreurs de validation passent de **400 à 422** : c'est le code standard de FastAPI pour une entrée invalide, plus précis.
+- `titre`/`auteur` vides et ISBN non numérique sont désormais rejetés : la règle existait implicitement (un livre a un titre, un ISBN-13 est numérique), le code d'origine ne la vérifiait pas.
+- Les données d'écriture (POST/PUT) passent des query params au **corps JSON** : c'est ce qui permet la validation par modèle et c'est l'usage standard REST. Les URL et méthodes ne changent pas.
