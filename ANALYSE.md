@@ -57,3 +57,5 @@ biblio/
 ```
 
 J'ai fait un fichier par ressource dans `routeurs/`, comme ça si il y a un bug sur les emprunts on sait direct qu'il faut ouvrir `emprunts.py`. Et toutes les règles sont dans `config.py` pour pouvoir les changer à un seul endroit.
+
+Problème rencontré : en déplaçant les routes des livres dans `livres.py`, il faut garder `/livres/recherche` avant `/livres/{idLivre}`. FastAPI prend la première route qui correspond, donc si `/{idLivre}` est déclarée avant, "recherche" est pris pour un id et on a une 404 "Livre recherche introuvable". J'ai donc gardé le même ordre que dans l'ancien `main.py`.
