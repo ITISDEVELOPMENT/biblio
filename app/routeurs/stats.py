@@ -1,16 +1,16 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends
 from datetime import date
-from app.config import CLE_ADMIN, TAILLE_TOP
+from app.config import TAILLE_TOP
 from app.data import LIVRES, MEMBRES, EMPRUNTS
 from app.modeles import StatsReponse
+from app.dependances import verifier_admin
 
-routeur = APIRouter(prefix="/stats", tags=["stats"])
+# Toutes les routes des stats sont réservées à l'admin
+routeur = APIRouter(prefix="/stats", tags=["stats"], dependencies=[Depends(verifier_admin)])
 
 
 @routeur.get("", response_model=StatsReponse)
-def statistiques(cle):
-    if cle != CLE_ADMIN:
-        raise HTTPException(status_code=401, detail="Clé admin invalide")
+def statistiques():
     compteur = {}
     for emprunt in EMPRUNTS:
         if emprunt["idLivre"] in compteur:

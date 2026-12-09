@@ -1,23 +1,21 @@
-from fastapi import APIRouter, HTTPException, Query
-from app.config import CLE_ADMIN, LIMITE_PAR_DEFAUT, LIMITE_MAX
-from app.data import LIVRES, EMPRUNTS
+from fastapi import APIRouter, HTTPException, Depends
+from app.data import LIVRES, compter_emprunts_en_cours
 from app.modeles import Categorie, LivreCreation, LivreModification, LivreReponse, LivreDetailReponse, MessageReponse
+from app.dependances import verifier_admin, pagination, obtenir_livre_ou_404
 
 routeur = APIRouter(prefix="/livres", tags=["livres"])
 
 
 @routeur.get("", response_model=list[LivreDetailReponse])
-def lister_livres(skip: int = Query(0, ge=0), limit: int = Query(LIMITE_PAR_DEFAUT, ge=1, le=LIMITE_MAX)):
+def lister_livres(page: dict = Depends(pagination)):
     resultat = []
     for livre in LIVRES:
-        en_cours = 0
-        for emprunt in EMPRUNTS:
-            if emprunt["idLivre"] == livre["id"] and emprunt["date_retour"] is None:
-                en_cours = en_cours + 1
-        resultat.append({**livre, "disponibles": livre["exemplaires"] - en_cours})
-    return resultat[skip: skip + limit]
+        disponibles = livre["exemplaires"] - compter_emprunts_en_cours(livre["id"])
+        resultat.append({**livre, "disponibles": disponibles})
+    return resultat[page["skip"]: page["skip"] + page["limit"]]
 
 
+# Doit rester avant /{idLivre}, sinon "recherche" est pris pour un id
 @routeur.get("/recherche", response_model=list[LivreReponse])
 def rechercher_livres(titre: str | None = None, auteur: str | None = None, categorie: Categorie | None = None):
     resultat = []
@@ -33,62 +31,37 @@ def rechercher_livres(titre: str | None = None, auteur: str | None = None, categ
 
 
 @routeur.get("/{idLivre}", response_model=LivreDetailReponse)
-def lister_livres_par_id(idLivre):
-    for livre in LIVRES:
-        if livre["id"] == idLivre:
-            en_cours = 0
-            for emprunt in EMPRUNTS:
-                if emprunt["idLivre"] == idLivre and emprunt["date_retour"] is None:
-                    en_cours = en_cours + 1
-            return {**livre, "disponibles": livre["exemplaires"] - en_cours}
-    raise HTTPException(status_code=404, detail=f"Livre {idLivre} introuvable")
+def lister_livres_par_id(livre: dict = Depends(obtenir_livre_ou_404)):
+    disponibles = livre["exemplaires"] - compter_emprunts_en_cours(livre["id"])
+    return {**livre, "disponibles": disponibles}
 
 
-@routeur.post("", response_model=LivreReponse)
-def ajouter_livre(fiche: LivreCreation, cle: str):
-    if cle != CLE_ADMIN:
-        raise HTTPException(status_code=401, detail="Clé admin invalide")
+@routeur.post("", response_model=LivreReponse, dependencies=[Depends(verifier_admin)])
+def ajouter_livre(fiche: LivreCreation):
     livre = fiche.model_dump()
     livre["id"] = f"L{len(LIVRES) + 1:03d}"
     LIVRES.append(livre)
     return livre
 
 
-@routeur.put("/{idLivre}", response_model=LivreReponse)
-def modifier_livre(idLivre: str, modif: LivreModification, cle: str):
-    if cle != CLE_ADMIN:
-        raise HTTPException(status_code=401, detail="Clé admin invalide")
-    livre_trouve = None
-    for livre in LIVRES:
-        if livre["id"] == idLivre:
-            livre_trouve = livre
-    if livre_trouve is None:
-        raise HTTPException(status_code=404, detail=f"Livre {idLivre} introuvable")
+@routeur.put("/{idLivre}", response_model=LivreReponse, dependencies=[Depends(verifier_admin)])
+def modifier_livre(modif: LivreModification, livre: dict = Depends(obtenir_livre_ou_404)):
     if modif.titre is not None:
-        livre_trouve["titre"] = modif.titre
+        livre["titre"] = modif.titre
     if modif.auteur is not None:
-        livre_trouve["auteur"] = modif.auteur
+        livre["auteur"] = modif.auteur
     if modif.annee is not None:
-        livre_trouve["annee"] = modif.annee
+        livre["annee"] = modif.annee
     if modif.categorie is not None:
-        livre_trouve["categorie"] = modif.categorie
+        livre["categorie"] = modif.categorie
     if modif.exemplaires is not None:
-        livre_trouve["exemplaires"] = modif.exemplaires
-    return livre_trouve
+        livre["exemplaires"] = modif.exemplaires
+    return livre
 
 
-@routeur.delete("/{idLivre}", response_model=MessageReponse)
-def supprimer_livre(idLivre, cle):
-    if cle != CLE_ADMIN:
-        raise HTTPException(status_code=401, detail="Clé admin invalide")
-    livre_trouve = None
-    for livre in LIVRES:
-        if livre["id"] == idLivre:
-            livre_trouve = livre
-    if livre_trouve is None:
-        raise HTTPException(status_code=404, detail=f"Livre {idLivre} introuvable")
-    for emprunt in EMPRUNTS:
-        if emprunt["idLivre"] == idLivre and emprunt["date_retour"] is None:
-            raise HTTPException(status_code=409, detail="Ce livre est actuellement emprunté")
-    LIVRES.remove(livre_trouve)
-    return {"message": f"Livre {idLivre} supprimé"}
+@routeur.delete("/{idLivre}", response_model=MessageReponse, dependencies=[Depends(verifier_admin)])
+def supprimer_livre(livre: dict = Depends(obtenir_livre_ou_404)):
+    if compter_emprunts_en_cours(livre["id"]) > 0:
+        raise HTTPException(status_code=409, detail="Ce livre est actuellement emprunté")
+    LIVRES.remove(livre)
+    return {"message": f"Livre {livre['id']} supprimé"}

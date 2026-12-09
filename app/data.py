@@ -28,3 +28,20 @@ EMPRUNTS = [
     {"id": "E004", "idLivre": "L001", "idMembre": "M004", "date_emprunt": str(aujourdhui - timedelta(days=40)), "date_retour_prevue": str(aujourdhui - timedelta(days=26)), "date_retour": str(aujourdhui - timedelta(days=25))},
     {"id": "E005", "idLivre": "L008", "idMembre": "M002", "date_emprunt": str(aujourdhui - timedelta(days=2)), "date_retour_prevue": str(aujourdhui + timedelta(days=12)), "date_retour": None},
 ]
+
+
+def chercher(elements: list[dict], identifiant: str) -> dict | None:
+    """Renvoie l'élément dont l'id vaut `identifiant` ou None."""
+    for element in elements:
+        if element["id"] == identifiant:
+            return element
+    return None
+
+
+def compter_emprunts_en_cours(idLivre: str) -> int:
+    """Nombre d'emprunts pas encore rendus pour un livre."""
+    en_cours = 0
+    for emprunt in EMPRUNTS:
+        if emprunt["idLivre"] == idLivre and emprunt["date_retour"] is None:
+            en_cours = en_cours + 1
+    return en_cours

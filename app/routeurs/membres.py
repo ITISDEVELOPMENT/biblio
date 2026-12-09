@@ -1,26 +1,19 @@
-from fastapi import APIRouter, HTTPException, Query
-from app.config import CLE_ADMIN, LIMITE_PAR_DEFAUT, LIMITE_MAX
+from fastapi import APIRouter, HTTPException, Depends
 from app.data import MEMBRES
 from app.modeles import MembreCreation, MembreReponse
+from app.dependances import verifier_admin, pagination, obtenir_membre_ou_404
 
 routeur = APIRouter(prefix="/membres", tags=["membres"])
 
 
-@routeur.get("", response_model=list[MembreReponse])
-def lister_membres(cle: str, skip: int = Query(0, ge=0), limit: int = Query(LIMITE_PAR_DEFAUT, ge=1, le=LIMITE_MAX)):
-    if cle != CLE_ADMIN:
-        raise HTTPException(status_code=401, detail="Clé admin invalide")
-    return MEMBRES[skip: skip + limit]
+@routeur.get("", response_model=list[MembreReponse], dependencies=[Depends(verifier_admin)])
+def lister_membres(page: dict = Depends(pagination)):
+    return MEMBRES[page["skip"]: page["skip"] + page["limit"]]
 
 
-@routeur.get("/{idMembre}", response_model=MembreReponse)
-def lister_membres_par_id(idMembre, cle):
-    if cle != CLE_ADMIN:
-        raise HTTPException(status_code=401, detail="Clé admin invalide")
-    for membre in MEMBRES:
-        if membre["id"] == idMembre:
-            return membre
-    raise HTTPException(status_code=404, detail=f"Membre {idMembre} introuvable")
+@routeur.get("/{idMembre}", response_model=MembreReponse, dependencies=[Depends(verifier_admin)])
+def lister_membres_par_id(membre: dict = Depends(obtenir_membre_ou_404)):
+    return membre
 
 
 @routeur.post("", response_model=MembreReponse)
