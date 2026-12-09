@@ -31,3 +31,29 @@ Si j'avais fait un seul modèle, j'aurais dû tout mettre en optionnel pour que 
 - Les erreurs de validation renvoient une 422 au lieu d'une 400. C'est le code standard de FastAPI quand les données reçues sont pas valides, et le message liste toutes les erreurs d'un coup au lieu d'une seule.
 - L'email est un peu plus strict : le `.` doit être après le `@` (avant `"@."` passait).
 
+
+
+## Étape 2 - Découper l'application
+
+Voici l'arborescence que je vais mettre en place :
+
+```
+biblio/
+├── app/
+│   ├── __init__.py
+│   ├── main.py          # crée l'app et ajoute les routeurs, pas de routes dedans
+│   ├── config.py        # les règles de la bibliothèque (durée d'emprunt, pénalité...)
+│   ├── data.py          # les données en mémoire (LIVRES, MEMBRES, EMPRUNTS)
+│   ├── modeles.py       # les modèles Pydantic
+│   └── routeurs/
+│       ├── __init__.py
+│       ├── livres.py
+│       ├── membres.py
+│       ├── emprunts.py
+│       └── stats.py
+├── ANALYSE.md
+├── README.md
+└── requirements.txt
+```
+
+J'ai fait un fichier par ressource dans `routeurs/`, comme ça si il y a un bug sur les emprunts on sait direct qu'il faut ouvrir `emprunts.py`. Et toutes les règles sont dans `config.py` pour pouvoir les changer à un seul endroit.
