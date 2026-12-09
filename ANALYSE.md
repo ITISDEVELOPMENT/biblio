@@ -72,3 +72,50 @@ La protection est un **`if` copié-collé** au début de chaque route (R1 et R3)
 ### Remarques supplémentaires
 - Les id sont générés avec `len(LISTE) + 1` (lignes 102, 192, 252) : après une suppression, on peut créer deux livres avec le même id. **Je ne l'ai pas corrigé** car la règle 1 interdit de changer le comportement, mais c'est un bug à signaler.
 - La clé admin passe dans l'URL : elle apparaît dans les logs et l'historique du navigateur (un en-tête HTTP serait plus sûr), mais changer ça modifierait l'utilisation de l'API.
+
+---
+
+## Étape 1 — Décrire les données (Pydantic)
+
+### Modèles créés
+
+| Ressource | Modèles |
+|---|---|
+| Livre | `LivreCreation`, `LivreModification`, `Livre`, `LivreAvecDisponibilite` |
+| Membre | `MembreCreation`, `Membre` |
+| Emprunt | `Emprunt`, `RetourEmprunt` |
+| Autres | `Statistiques`, `TopLivre`, `Message`, `EtatApi` |
+| Listes fermées | `Categorie` et `TypeMembre` (des `Enum`) |
+
+Toutes les règles manuelles sont dans les modèles :
+
+| Règle d'origine | Où elle est maintenant |
+|---|---|
+| ISBN = 13 caractères (l. 93) | `Isbn = Annotated[str, Field(min_length=13, max_length=13)]` |
+| Année pas dans le futur (l. 95, 124) | `Annee` avec un `AfterValidator` (la règle dépend de la date du jour, donc un simple `Field(le=...)` ne suffit pas) |
+| Catégorie connue (l. 97, 126) | `categorie: Categorie` (Enum) |
+| Au moins 1 exemplaire (l. 99, 128) | `Exemplaires = Annotated[int, Field(ge=1)]` |
+| Email valide (l. 184) | `email: EmailStr` (vérification plus sérieuse que « contient @ et . ») |
+| Type etudiant/enseignant (l. 186) | `type: TypeMembre` (Enum) |
+
+Les règles `Annee`, `Isbn`, `Exemplaires` sont des **types réutilisables** : écrites une seule fois et utilisées dans la création, la modification et la sortie.
+
+La règle « email déjà utilisé » (409) reste dans la route : ce n'est pas une règle sur la **forme** de la donnée mais sur l'**état** de la base, un modèle ne peut pas la vérifier.
+
+### Justification : pourquoi 4 modèles pour un Livre ?
+
+Parce que les données ne sont **pas les mêmes** selon le moment :
+
+1. **`LivreCreation`** (entrée du `POST`) : tous les champs sont **obligatoires**, mais **pas d'`id`** — c'est le serveur qui le génère, le client ne doit pas pouvoir le choisir.
+2. **`LivreModification`** (entrée du `PUT`) : tous les champs sont **optionnels** (on ne modifie que ce qu'on envoie), et **pas d'`isbn`** car l'API d'origine ne permettait pas de le modifier. Si on réutilisait `LivreCreation`, on obligerait le client à renvoyer tout le livre.
+3. **`Livre`** (sortie) : les champs + l'`id`.
+4. **`LivreAvecDisponibilite`** (sortie de `GET /livres` et `GET /livres/{id}`) : `Livre` + `disponibles`, un champ **calculé** qui n'est pas stocké. La recherche et le `POST` d'origine ne renvoyaient pas ce champ, donc il faut un modèle séparé pour ne pas changer les réponses.
+
+Avec un seul modèle, on aurait soit des champs obligatoires qui gênent (id à la création), soit tout optionnel et plus aucune validation.
+
+### Changements visibles (autorisés par la règle 1)
+- Les données de création/modification sont maintenant envoyées en **corps JSON** au lieu de paramètres d'URL. Les **URL ne changent pas**. C'est l'usage normal d'un `POST`/`PUT` et c'est ce qui permet à FastAPI de valider avec un modèle.
+- Les erreurs de validation passent de **400 à 422**. Justification : 422 (« Unprocessable Entity ») est le code standard de FastAPI pour des données mal formées ; avant, l'API renvoyait déjà 422 pour un mauvais type (`"trois"`) et 400 pour une mauvaise valeur, maintenant **toutes** les erreurs de validation ont le même code et le même format, avec le nom du champ fautif.
+- `GET /livres/recherche?categorie=bd` renvoie 422 au lieu de `[]`, car la catégorie est maintenant une liste fermée.
+
+**Effet de bord remarqué** : à cette étape, le corps JSON est validé **avant** que la fonction vérifie la clé admin ou l'existence du livre. Exemple : `PUT /livres/L999` avec `{"exemplaires": 0}` renvoie 422 au lieu de 404. Ce problème est corrigé à l'étape 3 (les dépendances sont exécutées avant la validation du corps).

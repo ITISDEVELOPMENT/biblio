@@ -1,5 +1,9 @@
-from fastapi import FastAPI, HTTPException
 from datetime import date, timedelta
+from enum import Enum
+from typing import Annotated
+
+from fastapi import FastAPI, HTTPException
+from pydantic import AfterValidator, BaseModel, EmailStr, Field
 
 app = FastAPI()
 
@@ -37,14 +41,124 @@ EMPRUNTS = [
 ]
 
 
+# ---------------------------------------------------------------------
+# MODÈLES (Pydantic) : forme des données en entrée et en sortie
+# ---------------------------------------------------------------------
+class Categorie(str, Enum):
+    roman = "roman"
+    informatique = "informatique"
+    histoire = "histoire"
+    sciences = "sciences"
+
+
+class TypeMembre(str, Enum):
+    etudiant = "etudiant"
+    enseignant = "enseignant"
+
+
+def _annee_pas_dans_le_futur(annee: int) -> int:
+    if annee > date.today().year:
+        raise ValueError("Année invalide : elle ne peut pas être dans le futur")
+    return annee
+
+
+Annee = Annotated[int, AfterValidator(_annee_pas_dans_le_futur)]
+Isbn = Annotated[str, Field(min_length=13, max_length=13)]
+Exemplaires = Annotated[int, Field(ge=1)]
+
+
+class LivreCreation(BaseModel):
+    titre: str
+    auteur: str
+    isbn: Isbn
+    annee: Annee
+    categorie: Categorie
+    exemplaires: Exemplaires
+
+
+class LivreModification(BaseModel):
+    titre: str | None = None
+    auteur: str | None = None
+    annee: Annee | None = None
+    categorie: Categorie | None = None
+    exemplaires: Exemplaires | None = None
+
+
+class Livre(BaseModel):
+    id: str
+    titre: str
+    auteur: str
+    isbn: Isbn
+    annee: Annee
+    categorie: Categorie
+    exemplaires: Exemplaires
+
+
+class LivreAvecDisponibilite(Livre):
+    disponibles: int
+
+
+class MembreCreation(BaseModel):
+    nom: str
+    prenom: str
+    email: EmailStr
+    type: TypeMembre
+
+
+class Membre(BaseModel):
+    id: str
+    nom: str
+    prenom: str
+    email: EmailStr
+    type: TypeMembre
+    penalite: float
+
+
+class Emprunt(BaseModel):
+    id: str
+    idLivre: str
+    idMembre: str
+    date_emprunt: date
+    date_retour_prevue: date
+    date_retour: date | None = None
+
+
+class RetourEmprunt(BaseModel):
+    emprunt: Emprunt
+    jours_de_retard: int
+    penalite: float
+
+
+class Message(BaseModel):
+    message: str
+
+
+class EtatApi(Message):
+    service: str
+
+
+class TopLivre(BaseModel):
+    titre: str
+    nb_emprunts: int
+
+
+class Statistiques(BaseModel):
+    nb_livres: int
+    nb_membres: int
+    emprunts_en_cours: int
+    emprunts_en_retard: int
+    total_penalites: float
+    top5: list[TopLivre]
+
+
 # Pour tester que l'API est vivante
-@app.get("/", tags=["apiTest"])
+@app.get("/", tags=["apiTest"], response_model=EtatApi)
 def root():
     return {"message": "API Fonctionne bien!", "service": "api-biblio"}
 
 
 ### LIVRES
-@app.get("/livres", tags=["livres"])
+@app.get("/livres", tags=["livres"], response_model=list[LivreAvecDisponibilite])
 def lister_livres(skip: int = 0, limit: int = 10):
     if skip < 0:
         raise HTTPException(status_code=400, detail="skip doit être >= 0")
@@ -60,8 +174,8 @@ def lister_livres(skip: int = 0, limit: int = 10):
     return resultat[skip: skip + limit]
 
 
-@app.get("/livres/recherche", tags=["livres"])
-def rechercher_livres(titre=None, auteur=None, categorie=None):
+@app.get("/livres/recherche", tags=["livres"], response_model=list[Livre])
+def rechercher_livres(titre: str | None = None, auteur: str | None = None, categorie: Categorie | None = None):
     resultat = []
     for livre in LIVRES:
         if titre and titre.lower() not in livre["titre"].lower():
@@ -74,8 +188,8 @@ def rechercher_livres(titre=None, auteur=None, categorie=None):
     return resultat
 
 
-@app.get("/livres/{idLivre}", tags=["livres"])
-def lister_livres_par_id(idLivre):
+@app.get("/livres/{idLivre}", tags=["livres"], response_model=LivreAvecDisponibilite)
+def lister_livres_par_id(idLivre: str):
     for livre in LIVRES:
         if livre["id"] == idLivre:
             en_cours = 0
@@ -86,33 +200,17 @@ def lister_livres_par_id(idLivre):
     raise HTTPException(status_code=404, detail=f"Livre {idLivre} introuvable")
 
 
-@app.post("/livres", tags=["livres"])
-def ajouter_livre(cle, titre, auteur, isbn, annee: int, categorie, exemplaires: int):
+@app.post("/livres", tags=["livres"], response_model=Livre)
+def ajouter_livre(cle: str, donnees: LivreCreation):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
-    if len(isbn) != 13:
-        raise HTTPException(status_code=400, detail="L'ISBN doit faire 13 caractères")
-    if annee > date.today().year:
-        raise HTTPException(status_code=400, detail="Année invalide")
-    if categorie not in ["roman", "informatique", "histoire", "sciences"]:
-        raise HTTPException(status_code=400, detail="Catégorie inconnue")
-    if exemplaires < 1:
-        raise HTTPException(status_code=400, detail="Il faut au moins 1 exemplaire")
-    livre = {
-        "id": f"L{len(LIVRES) + 1:03d}",
-        "titre": titre,
-        "auteur": auteur,
-        "isbn": isbn,
-        "annee": annee,
-        "categorie": categorie,
-        "exemplaires": exemplaires,
-    }
+    livre = {"id": f"L{len(LIVRES) + 1:03d}", **donnees.model_dump(mode="json")}
     LIVRES.append(livre)
     return livre
 
 
-@app.put("/livres/{idLivre}", tags=["livres"])
-def modifier_livre(idLivre, cle, titre=None, auteur=None, annee: int = None, categorie=None, exemplaires: int = None):
+@app.put("/livres/{idLivre}", tags=["livres"], response_model=Livre)
+def modifier_livre(idLivre: str, cle: str, donnees: LivreModification):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
     livre_trouve = None
@@ -121,27 +219,13 @@ def modifier_livre(idLivre, cle, titre=None, auteur=None, annee: int = None, cat
             livre_trouve = livre
     if livre_trouve is None:
         raise HTTPException(status_code=404, detail=f"Livre {idLivre} introuvable")
-    if annee is not None and annee > date.today().year:
-        raise HTTPException(status_code=400, detail="Année invalide")
-    if categorie is not None and categorie not in ["roman", "informatique", "histoire", "sciences"]:
-        raise HTTPException(status_code=400, detail="Catégorie inconnue")
-    if exemplaires is not None and exemplaires < 1:
-        raise HTTPException(status_code=400, detail="Il faut au moins 1 exemplaire")
-    if titre is not None:
-        livre_trouve["titre"] = titre
-    if auteur is not None:
-        livre_trouve["auteur"] = auteur
-    if annee is not None:
-        livre_trouve["annee"] = annee
-    if categorie is not None:
-        livre_trouve["categorie"] = categorie
-    if exemplaires is not None:
-        livre_trouve["exemplaires"] = exemplaires
+    # exclude_none : un champ absent (ou null) ne modifie rien, comme avant.
+    livre_trouve.update(donnees.model_dump(mode="json", exclude_none=True))
     return livre_trouve
 
 
-@app.delete("/livres/{idLivre}", tags=["livres"])
-def supprimer_livre(idLivre, cle):
+@app.delete("/livres/{idLivre}", tags=["livres"], response_model=Message)
+def supprimer_livre(idLivre: str, cle: str):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
     livre_trouve = None
@@ -158,8 +242,8 @@ def supprimer_livre(idLivre, cle):
 
 
 ### MEMBRES
-@app.get("/membres", tags=["membres"])
-def lister_membres(cle, skip: int = 0, limit: int = 10):
+@app.get("/membres", tags=["membres"], response_model=list[Membre])
+def lister_membres(cle: str, skip: int = 0, limit: int = 10):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
     if skip < 0:
@@ -169,8 +253,8 @@ def lister_membres(cle, skip: int = 0, limit: int = 10):
     return MEMBRES[skip: skip + limit]
 
 
-@app.get("/membres/{idMembre}", tags=["membres"])
-def lister_membres_par_id(idMembre, cle):
+@app.get("/membres/{idMembre}", tags=["membres"], response_model=Membre)
+def lister_membres_par_id(idMembre: str, cle: str):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
     for membre in MEMBRES:
@@ -179,21 +263,14 @@ def lister_membres_par_id(idMembre, cle):
     raise HTTPException(status_code=404, detail=f"Membre {idMembre} introuvable")
 
 
-@app.post("/membres", tags=["membres"])
-def inscrire_membre(nom, prenom, email, type):
-    if "@" not in email or "." not in email:
-        raise HTTPException(status_code=400, detail="Email invalide")
-    if type not in ["etudiant", "enseignant"]:
-        raise HTTPException(status_code=400, detail="Le type doit être etudiant ou enseignant")
+@app.post("/membres", tags=["membres"], response_model=Membre)
+def inscrire_membre(donnees: MembreCreation):
     for membre in MEMBRES:
-        if membre["email"] == email:
+        if membre["email"] == donnees.email:
             raise HTTPException(status_code=409, detail="Email déjà utilisé")
     membre = {
         "id": f"M{len(MEMBRES) + 1:03d}",
-        "nom": nom,
-        "prenom": prenom,
-        "email": email,
-        "type": type,
+        **donnees.model_dump(mode="json"),
         "penalite": 0.0,
     }
     MEMBRES.append(membre)
@@ -201,8 +278,8 @@ def inscrire_membre(nom, prenom, email, type):
 
 
 ### EMPRUNTS
-@app.get("/emprunts/moi", tags=["emprunts"])
-def mes_emprunts(idMembre):
+@app.get("/emprunts/moi", tags=["emprunts"], response_model=list[Emprunt])
+def mes_emprunts(idMembre: str):
     membre_trouve = None
     for membre in MEMBRES:
         if membre["id"] == idMembre:
@@ -216,8 +293,8 @@ def mes_emprunts(idMembre):
     return resultat
 
 
-@app.post("/emprunts", tags=["emprunts"])
-def emprunter_livre(idMembre, idLivre):
+@app.post("/emprunts", tags=["emprunts"], response_model=Emprunt)
+def emprunter_livre(idMembre: str, idLivre: str):
     membre_trouve = None
     for membre in MEMBRES:
         if membre["id"] == idMembre:
@@ -260,8 +337,8 @@ def emprunter_livre(idMembre, idLivre):
     return emprunt
 
 
-@app.post("/emprunts/{idEmprunt}/retour", tags=["emprunts"])
-def retourner_livre(idEmprunt, idMembre):
+@app.post("/emprunts/{idEmprunt}/retour", tags=["emprunts"], response_model=RetourEmprunt)
+def retourner_livre(idEmprunt: str, idMembre: str):
     membre_trouve = None
     for membre in MEMBRES:
         if membre["id"] == idMembre:
@@ -290,8 +367,8 @@ def retourner_livre(idEmprunt, idMembre):
 
 
 ### STATISTIQUES
-@app.get("/stats", tags=["stats"])
-def statistiques(cle):
+@app.get("/stats", tags=["stats"], response_model=Statistiques)
+def statistiques(cle: str):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
     compteur = {}
