@@ -1,10 +1,10 @@
 from fastapi import FastAPI, HTTPException, Query
 from datetime import date, timedelta
+from app.config import CLE_ADMIN, LIMITE_PAR_DEFAUT, LIMITE_MAX, DUREE_EMPRUNT_JOURS, MAX_EMPRUNTS_ETUDIANT, MAX_EMPRUNTS_ENSEIGNANT, PENALITE_PAR_JOUR, PENALITE_MAX_POUR_EMPRUNTER, TAILLE_TOP
 from modeles import Categorie, TypeMembre, LivreCreation, LivreModification, LivreReponse, LivreDetailReponse, MessageReponse, MembreCreation, MembreReponse, EmpruntReponse,RetourReponse, TopLivre, StatsReponse
 
 app = FastAPI()
 
-CLE_ADMIN = "secret-biblio"
 
 # ---------------------------------------------------------------------
 # DONNÉES (en mémoire)
@@ -46,7 +46,7 @@ def root():
 
 ### LIVRES
 @app.get("/livres", tags=["livres"], response_model=list[LivreDetailReponse])
-def lister_livres(skip: int = Query(0, ge=0), limit: int = Query(10, ge=1, le=50)):
+def lister_livres(skip: int = Query(0, ge=0), limit: int = Query(LIMITE_PAR_DEFAUT, ge=1, le=LIMITE_MAX)):
     resultat = []
     for livre in LIVRES:
         en_cours = 0
@@ -135,7 +135,7 @@ def supprimer_livre(idLivre, cle):
 
 ### MEMBRES
 @app.get("/membres", tags=["membres"], response_model=list[MembreReponse])
-def lister_membres(cle: str, skip: int = Query(0, ge=0), limit: int = Query(10, ge=1, le=50)):
+def lister_membres(cle: str, skip: int = Query(0, ge=0), limit: int = Query(LIMITE_PAR_DEFAUT, ge=1, le=LIMITE_MAX)):
     if cle != CLE_ADMIN:
         raise HTTPException(status_code=401, detail="Clé admin invalide")
     return MEMBRES[skip: skip + limit]
@@ -193,16 +193,16 @@ def emprunter_livre(idMembre, idLivre):
             livre_trouve = livre
     if livre_trouve is None:
         raise HTTPException(status_code=404, detail=f"Livre {idLivre} introuvable")
-    if membre_trouve["penalite"] > 0:
+    if membre_trouve["penalite"] > PENALITE_MAX_POUR_EMPRUNTER:
         raise HTTPException(status_code=403, detail="Pénalité impayée : emprunt refusé")
     nb_emprunts_membre = 0
     for emprunt in EMPRUNTS:
         if emprunt["idMembre"] == idMembre and emprunt["date_retour"] is None:
             nb_emprunts_membre = nb_emprunts_membre + 1
     if membre_trouve["type"] == "etudiant":
-        max_emprunts = 3
+        max_emprunts = MAX_EMPRUNTS_ETUDIANT
     else:
-        max_emprunts = 5
+        max_emprunts = MAX_EMPRUNTS_ENSEIGNANT
     if nb_emprunts_membre >= max_emprunts:
         raise HTTPException(status_code=403, detail=f"Limite de {max_emprunts} emprunts atteinte")
     en_cours = 0
@@ -216,7 +216,7 @@ def emprunter_livre(idMembre, idLivre):
         "idLivre": idLivre,
         "idMembre": idMembre,
         "date_emprunt": str(date.today()),
-        "date_retour_prevue": str(date.today() + timedelta(days=14)),
+        "date_retour_prevue": str(date.today() + timedelta(days=DUREE_EMPRUNT_JOURS)),
         "date_retour": None,
     }
     EMPRUNTS.append(emprunt)
@@ -245,7 +245,7 @@ def retourner_livre(idEmprunt, idMembre):
     retard = (date.today() - date.fromisoformat(emprunt_trouve["date_retour_prevue"])).days
     penalite = 0.0
     if retard > 0:
-        penalite = retard * 0.5
+        penalite = retard * PENALITE_PAR_JOUR
         membre_trouve["penalite"] = membre_trouve["penalite"] + penalite
     else:
         retard = 0
@@ -263,7 +263,7 @@ def statistiques(cle):
             compteur[emprunt["idLivre"]] = compteur[emprunt["idLivre"]] + 1
         else:
             compteur[emprunt["idLivre"]] = 1
-    top = sorted(compteur.items(), key=lambda x: x[1], reverse=True)[:5]
+    top = sorted(compteur.items(), key=lambda x: x[1], reverse=True)[:TAILLE_TOP]
     top5 = []
     for idLivre, nb in top:
         for livre in LIVRES:

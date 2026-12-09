@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field
 from enum import Enum
 from datetime import date
+from app.config import LONGUEUR_ISBN
 
 class Categorie(str, Enum):
     roman = "roman"
@@ -19,7 +20,7 @@ class TypeMembre(str, Enum):
 class LivreCreation(BaseModel):
     titre: str = Field(examples=["Clean Code"])
     auteur: str = Field(examples=["Robert C. Martin"])
-    isbn: str = Field(min_length=13, max_length=13, examples=["9780132350884"])
+    isbn: str = Field(min_length=LONGUEUR_ISBN, max_length=LONGUEUR_ISBN, examples=["9780132350884"])
     annee: int = Field(le=date.today().year, examples=[2008])
     categorie: Categorie
     exemplaires: int = Field(ge=1, examples=[3])
