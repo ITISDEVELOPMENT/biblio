@@ -18,6 +18,8 @@ app = FastAPI(title="BiblioAPI", openapi_tags=tags_metadata)
 
 app.include_router(racine.router)
 app.include_router(livres.router)
+app.include_router(livres.router_admin)
 app.include_router(membres.router)
+app.include_router(membres.router_admin)
 app.include_router(emprunts.router)
 app.include_router(stats.router)

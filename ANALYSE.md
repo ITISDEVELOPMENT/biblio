@@ -167,3 +167,30 @@ Ma première idée était d'importer ces fonctions depuis `routers/livres.py` da
 **Solution** : créer un dossier `services/` qui contient la logique métier **sans aucune notion HTTP** (pas de `HTTPException`, pas de routes). Les routeurs importent les services, les services importent seulement `data.py` et `config.py`. Les imports vont toujours dans le même sens (routers → services → data/config), donc pas de cycle.
 
 Deuxième point d'attention : les listes `LIVRES`, `MEMBRES`, `EMPRUNTS` sont importées dans plusieurs fichiers. Ça marche parce qu'on les modifie **sur place** (`append`, `remove`, `update`). Si un module faisait `LIVRES = [...]`, il créerait une nouvelle liste que les autres modules ne verraient pas.
+
+---
+
+## Étape 3 — Supprimer les répétitions avec l'injection de dépendances
+
+Toutes les dépendances sont dans `biblio/dependencies.py`.
+
+| Répétition (étape 0) | Dépendance créée | Routes qui l'utilisent |
+|---|---|---|
+| R1 – vérif clé admin (6 fois) | `verifier_cle_admin` | **au niveau du groupe** : `router_admin` des livres (`POST /livres`, `PUT` et `DELETE /livres/{idLivre}`), `router_admin` des membres (`GET /membres`, `GET /membres/{idMembre}`), routeur `stats` (`GET /stats`) |
+| R2 – recherche livre + 404 (4 fois) | `livre_existant` | `GET /livres/{idLivre}`, `PUT /livres/{idLivre}`, `DELETE /livres/{idLivre}`, `POST /emprunts` |
+| R3 – recherche membre connecté + 401 (3 fois) | `membre_connecte` | **au niveau du groupe** : tout le routeur `emprunts` ; et récupéré en paramètre dans `GET /emprunts/moi`, `POST /emprunts/{idEmprunt}/retour` |
+| R4 – validation skip/limit (2 fois) | `pagination` (renvoie un objet `Pagination`) | `GET /livres`, `GET /membres` |
+| Règles d'emprunt pénalité + limite (l. 233-244) | `membre_autorise_a_emprunter` → **utilise `membre_connecte`** | `POST /emprunts` |
+| Recherche emprunt + 404 + « pas le vôtre » (l. 271-278) | `emprunt_du_membre` → **utilise `membre_connecte`** | `POST /emprunts/{idEmprunt}/retour` |
+| R5 – comptage des exemplaires empruntés (4 fois) | *pas une dépendance* : fonction `services.livres.nb_exemplaires_empruntes` | `GET /livres`, `GET /livres/{idLivre}`, `DELETE /livres/{idLivre}`, `POST /emprunts` |
+| R6 – validations du livre (2 fois) | *pas une dépendance* : types Pydantic `Annee`, `Isbn`, `Exemplaires`, `Categorie` (étape 1) | `POST /livres`, `PUT /livres/{idLivre}` |
+
+**6 dépendances** au total. Pourquoi R5 n'est pas une dépendance : une dépendance sert à transformer/vérifier quelque chose qui vient **de la requête** (un paramètre). Le comptage prend un id de livre déjà vérifié et sert aussi dans des calculs (liste des livres), c'est donc une simple fonction de service.
+
+### Points importants
+- **Chaînage** : `membre_autorise_a_emprunter` et `emprunt_du_membre` reçoivent `membre = Depends(membre_connecte)`. Ils ne recherchent pas le membre eux-mêmes : FastAPI exécute d'abord `membre_connecte` (401 si inconnu) puis leur passe le membre trouvé.
+- **Protection de groupe** : `APIRouter(..., dependencies=[Depends(verifier_cle_admin)])`. Toute route ajoutée dans ce routeur est protégée automatiquement : on ne peut plus « oublier de recopier le if » (problème relevé à l'étape 0, question 5). Pour les livres et les membres, il y a deux routeurs par fichier (un public, un admin) car certaines routes de la même ressource sont publiques (consultation, inscription).
+- **Cache** : `membre_connecte` est utilisé à la fois par le groupe `emprunts` et par la route. FastAPI met le résultat en cache pendant la requête, la recherche n'est faite qu'une fois.
+- **Un même paramètre, deux origines** : `livre_existant(idLivre: str)` lit `idLivre` dans le **chemin** pour `/livres/{idLivre}` et dans la **query string** pour `POST /emprunts?idLivre=…`. FastAPI choisit tout seul selon l'URL de la route.
+- **Ordre des erreurs conservé** : dans `POST /emprunts`, je déclare `livre_existant` **avant** `membre_autorise_a_emprunter` pour garder l'ordre d'origine (404 livre introuvable avant 403 pénalité). Et comme les dépendances sont exécutées **avant** la validation du corps JSON, l'effet de bord de l'étape 1 a disparu : une mauvaise clé renvoie de nouveau 401 même si les données sont invalides, et un livre inexistant renvoie 404.
+- La pagination utilise maintenant `Query(ge=0)` / `Query(ge=1, le=PAGINATION_LIMIT_MAX)` : les erreurs passent de 400 à 422, comme pour les autres validations (même justification qu'à l'étape 1).

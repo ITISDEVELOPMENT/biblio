@@ -1,48 +1,47 @@
 from datetime import date, timedelta
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
-from biblio.config import DUREE_EMPRUNT_JOURS, MAX_EMPRUNTS, TypeMembre
+from biblio.config import DUREE_EMPRUNT_JOURS
 from biblio.data import EMPRUNTS
-from biblio.models import Emprunt, RetourEmprunt
-from biblio.services.emprunts import (
-    calculer_retard_et_penalite,
-    nb_emprunts_en_cours_du_membre,
-    trouver_emprunt,
+from biblio.dependencies import (
+    emprunt_du_membre,
+    livre_existant,
+    membre_autorise_a_emprunter,
+    membre_connecte,
 )
-from biblio.services.livres import nb_exemplaires_empruntes, trouver_livre
-from biblio.services.membres import trouver_membre
+from biblio.models import Emprunt, RetourEmprunt
+from biblio.services.emprunts import calculer_retard_et_penalite
+from biblio.services.livres import nb_exemplaires_empruntes
 
-router = APIRouter(prefix="/emprunts", tags=["emprunts"])
+# Toutes les routes d'emprunt exigent un membre connecté (protection de groupe).
+# FastAPI met le résultat en cache pendant la requête : si une route redemande
+# membre_connecte, la vérification n'est pas refaite.
+router = APIRouter(
+    prefix="/emprunts",
+    tags=["emprunts"],
+    dependencies=[Depends(membre_connecte)],
+)
 
 
 @router.get("/moi", response_model=list[Emprunt])
-def mes_emprunts(idMembre: str):
-    membre = trouver_membre(idMembre)
-    if membre is None:
-        raise HTTPException(status_code=401, detail="Membre inconnu")
-    return [e for e in EMPRUNTS if e["idMembre"] == idMembre]
+def mes_emprunts(membre: dict = Depends(membre_connecte)):
+    return [e for e in EMPRUNTS if e["idMembre"] == membre["id"]]
 
 
 @router.post("", response_model=Emprunt)
-def emprunter_livre(idMembre: str, idLivre: str):
-    membre = trouver_membre(idMembre)
-    if membre is None:
-        raise HTTPException(status_code=401, detail="Membre inconnu")
-    livre = trouver_livre(idLivre)
-    if livre is None:
-        raise HTTPException(status_code=404, detail=f"Livre {idLivre} introuvable")
-    if membre["penalite"] > 0:
-        raise HTTPException(status_code=403, detail="Pénalité impayée : emprunt refusé")
-    max_emprunts = MAX_EMPRUNTS[TypeMembre(membre["type"])]
-    if nb_emprunts_en_cours_du_membre(idMembre) >= max_emprunts:
-        raise HTTPException(status_code=403, detail=f"Limite de {max_emprunts} emprunts atteinte")
-    if livre["exemplaires"] - nb_exemplaires_empruntes(idLivre) <= 0:
+def emprunter_livre(
+    # L'ordre compte : on vérifie le livre (404) avant les droits du membre (403),
+    # comme dans l'API d'origine.
+    livre: dict = Depends(livre_existant),
+    membre: dict = Depends(membre_autorise_a_emprunter),
+):
+    if livre["exemplaires"] - nb_exemplaires_empruntes(livre["id"]) <= 0:
         raise HTTPException(status_code=409, detail="Plus d'exemplaire disponible")
     emprunt = {
         "id": f"E{len(EMPRUNTS) + 1:03d}",
-        "idLivre": idLivre,
-        "idMembre": idMembre,
+        "idLivre": livre["id"],
+        "idMembre": membre["id"],
         "date_emprunt": str(date.today()),
         "date_retour_prevue": str(date.today() + timedelta(days=DUREE_EMPRUNT_JOURS)),
         "date_retour": None,
@@ -52,15 +51,10 @@ def emprunter_livre(idMembre: str, idLivre: str):
 
 
 @router.post("/{idEmprunt}/retour", response_model=RetourEmprunt)
-def retourner_livre(idEmprunt: str, idMembre: str):
-    membre = trouver_membre(idMembre)
-    if membre is None:
-        raise HTTPException(status_code=401, detail="Membre inconnu")
-    emprunt = trouver_emprunt(idEmprunt)
-    if emprunt is None:
-        raise HTTPException(status_code=404, detail=f"Emprunt {idEmprunt} introuvable")
-    if emprunt["idMembre"] != idMembre:
-        raise HTTPException(status_code=403, detail="Cet emprunt n'est pas le vôtre")
+def retourner_livre(
+    emprunt: dict = Depends(emprunt_du_membre),
+    membre: dict = Depends(membre_connecte),
+):
     if emprunt["date_retour"] is not None:
         raise HTTPException(status_code=409, detail="Livre déjà retourné")
     emprunt["date_retour"] = str(date.today())

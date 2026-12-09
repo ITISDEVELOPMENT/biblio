@@ -1,20 +1,24 @@
 from collections import Counter
 from datetime import date
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends
 
-from biblio.config import CLE_ADMIN, TAILLE_TOP_LIVRES
+from biblio.config import TAILLE_TOP_LIVRES
 from biblio.data import EMPRUNTS, LIVRES, MEMBRES
+from biblio.dependencies import verifier_cle_admin
 from biblio.models import Statistiques
 from biblio.services.livres import trouver_livre
 
-router = APIRouter(prefix="/stats", tags=["stats"])
+# Tout le groupe est réservé à l'admin
+router = APIRouter(
+    prefix="/stats",
+    tags=["stats"],
+    dependencies=[Depends(verifier_cle_admin)],
+)
 
 
 @router.get("", response_model=Statistiques)
-def statistiques(cle: str):
-    if cle != CLE_ADMIN:
-        raise HTTPException(status_code=401, detail="Clé admin invalide")
+def statistiques():
     compteur = Counter(e["idLivre"] for e in EMPRUNTS)
     top = []
     for id_livre, nb in compteur.most_common(TAILLE_TOP_LIVRES):

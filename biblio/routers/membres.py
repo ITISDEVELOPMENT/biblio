@@ -1,28 +1,28 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
-from biblio.config import CLE_ADMIN, PAGINATION_LIMIT_MAX
 from biblio.data import MEMBRES
+from biblio.dependencies import Pagination, pagination, verifier_cle_admin
 from biblio.models import Membre, MembreCreation
 from biblio.services.membres import email_deja_utilise, trouver_membre
 
+# Inscription : route publique
 router = APIRouter(prefix="/membres", tags=["membres"])
 
-
-@router.get("", response_model=list[Membre])
-def lister_membres(cle: str, skip: int = 0, limit: int = 10):
-    if cle != CLE_ADMIN:
-        raise HTTPException(status_code=401, detail="Clé admin invalide")
-    if skip < 0:
-        raise HTTPException(status_code=400, detail="skip doit être >= 0")
-    if limit < 1 or limit > PAGINATION_LIMIT_MAX:
-        raise HTTPException(status_code=400, detail=f"limit doit être entre 1 et {PAGINATION_LIMIT_MAX}")
-    return MEMBRES[skip: skip + limit]
+# Consultation des membres : réservée à l'admin, pour tout le groupe
+router_admin = APIRouter(
+    prefix="/membres",
+    tags=["membres"],
+    dependencies=[Depends(verifier_cle_admin)],
+)
 
 
-@router.get("/{idMembre}", response_model=Membre)
-def lister_membres_par_id(idMembre: str, cle: str):
-    if cle != CLE_ADMIN:
-        raise HTTPException(status_code=401, detail="Clé admin invalide")
+@router_admin.get("", response_model=list[Membre])
+def lister_membres(page: Pagination = Depends(pagination)):
+    return page.appliquer(MEMBRES)
+
+
+@router_admin.get("/{idMembre}", response_model=Membre)
+def lister_membres_par_id(idMembre: str):
     membre = trouver_membre(idMembre)
     if membre is None:
         raise HTTPException(status_code=404, detail=f"Membre {idMembre} introuvable")
