@@ -93,3 +93,80 @@ Les autres ressources suivent le même principe : `MembreCreation`/`MembreRepons
 - Les erreurs de validation passent de **400 à 422** : c'est le code standard de FastAPI pour une entrée invalide, plus précis.
 - `titre`/`auteur` vides et ISBN non numérique sont désormais rejetés : la règle existait implicitement (un livre a un titre, un ISBN-13 est numérique), le code d'origine ne la vérifiait pas.
 - Les données d'écriture (POST/PUT) passent des query params au **corps JSON** : c'est ce qui permet la validation par modèle et c'est l'usage standard REST. Les URL et méthodes ne changent pas.
+
+## Étape 2 - Découper l'application
+
+### Arborescence choisie
+
+```
+biblio/
+├── main.py                  # point d'entrée : `from app.main import app` (rien d'autre)
+├── requirements.txt
+├── ANALYSE.md
+├── tests/test_api.py
+└── app/
+    ├── __init__.py
+    ├── main.py              # app FastAPI + include_router uniquement
+    ├── constantes.py        # règles métier : CLE_ADMIN, 14 jours, quotas 3/5,
+    │                        #   pénalité 0.5/j, top 5, pagination max 50
+    ├── donnees.py           # LIVRES, MEMBRES, EMPRUNTS + helpers trouver_* / nb_emprunts_*
+    ├── modeles.py           # fiches Pydantic (étape 1)
+    ├── dependances.py       # Depends réutilisables (étape 3)
+    └── routeurs/
+        ├── __init__.py
+        ├── accueil.py       # GET /
+        ├── livres.py        # routeur public + routeur_admin (même préfixe /livres)
+        ├── membres.py       # routeur public + routeur_admin (même préfixe /membres)
+        ├── emprunts.py
+        └── stats.py
+```
+
+Chaque ressource = un fichier : un bug sur les emprunts se corrige dans `routeurs/emprunts.py`. Les tags sont identiques dans les deux routeurs d'un même préfixe, donc `/docs` regroupe tout sous "livres", "membres", etc.
+
+### Problème rencontré pendant le découpage
+
+Le préfixe `/membres` mélange une route publique (`POST /membres`, inscription) et des routes admin (`GET /membres`, `GET /membres/{id}`). Impossible de protéger le routeur entier sans bloquer l'inscription. Solution : **deux routeurs de même préfixe** dans le même fichier, `routeur` (public) et `routeur_admin` (avec `dependencies=[Depends(verifier_admin)]`). Même situation et même solution pour `/livres` (GET publics, POST/PUT/DELETE admin).
+
+## Étape 3 - Supprimer les répétitions avec Depends
+
+| Répétition relevée à l'étape 0 | Dépendance créée | Routes qui l'utilisent |
+|---|---|---|
+| Garde admin `if cle != CLE_ADMIN` x6 (91-92, 116-117, 145-146, 163-164, 174-175, 295-296) | `verifier_admin` - appliquée au **routeur entier** via `dependencies=[Depends(...)]` | POST/PUT/DELETE `/livres`, GET `/membres`, GET `/membres/{id}`, GET `/stats` |
+| Recherche livre par id + 404 (79-85, 118-123, 147-152) | `obtenir_livre_ou_404` | GET/PUT `/livres/{idLivre}` |
+| Recherche membre par id + 404 (176-179) | `obtenir_membre_ou_404` | GET `/membres/{idMembre}` |
+| Vérif membre connu -> 401 (206-211, 221-226, 265-270) | `obtenir_membre_connecte` | GET `/emprunts/moi`, POST `/emprunts/{id}/retour` |
+| Recherche emprunt + 404 (271-276) | `obtenir_emprunt_ou_404` | POST `/emprunts/{id}/retour` (via `verifier_retour_autorise`) |
+| Pagination skip/limit identique (49-52, 165-168) | `pagination` | GET `/livres`, GET `/membres` |
+| Comptage `en_cours` par livre (55-58, 81-84, 153-155, 245-248) | `nb_emprunts_en_cours_livre` (helper donnees.py) utilisé par `livre_avec_disponibles` et `verifier_livre_supprimable` | GET `/livres(/,/{id})`, DELETE `/livres/{id}`, POST `/emprunts` |
+| Bloc des 5 vérifications d'emprunt (221-250) | `verifier_emprunt_autorise` | POST `/emprunts` |
+| Bloc des 4 vérifications de retour (265-280) | `verifier_retour_autorise` | POST `/emprunts/{idEmprunt}/retour` |
+
+**Dépendances chaînées** (une dépendance en utilise une autre) :
+
+- `livre_avec_disponibles` -> `obtenir_livre_ou_404` (livre trouvé, puis calcul `disponibles`)
+- `verifier_livre_supprimable` -> `obtenir_livre_ou_404` (livre trouvé, puis 409 si emprunté)
+- `verifier_retour_autorise` -> `obtenir_membre_connecte` **et** `obtenir_emprunt_ou_404` (double chaînage, ordre 401 puis 404 conservé)
+
+**Protection de groupe** : `verifier_admin` est passée à 3 routeurs entiers (`/livres` admin, `/membres` admin, `/stats`). Une nouvelle route ajoutée dans ces routeurs est protégée automatiquement : la faille silencieuse relevée à l'étape 0 n'est plus possible.
+
+## Étape 4 - Prouver que rien n'est cassé
+
+Scénarios vérifiés dans `/docs` (colonne "après") et dans `tests/test_api.py` (12 tests pytest, tous verts).
+
+| # | Requête | Avant refactoring | Après refactoring |
+|---|---|---|---|
+| 1 | `GET /livres?limit=1` | 200, liste avec `disponibles` | 200, identique |
+| 2 | `GET /livres/NOPE` | 404 "Livre NOPE introuvable" | 404, identique |
+| 3 | `POST /livres` exemplaires `"trois"` | 422 `int_parsing` (query) | 422 (corps JSON) - le code reste 422 |
+| 4 | `POST /livres` categorie `"poesie"` | 400 "Catégorie inconnue" | 422 - code de validation standard FastAPI (justifié étape 1) |
+| 5 | `POST /livres` sans `cle` | 422 (paramètre requis) | 422, identique |
+| 6 | `POST /livres` `cle=nope` | 401 "Clé admin invalide" | 401, identique |
+| 7 | `POST /membres` email déjà utilisé | 409 "Email déjà utilisé" | 409, identique |
+| 8 | `POST /emprunts` `idMembre=M999` | 401 "Membre inconnu" | 401, identique |
+| 9 | `POST /emprunts` `idMembre=M002` | 403 "Pénalité impayée" | 403, identique |
+| 10 | `POST /emprunts/E004/retour` | 409 "Livre déjà retourné" | 409, identique |
+| 11 | `POST /emprunts/E001/retour?idMembre=M003` | 403 "pas le vôtre" | 403, identique |
+| 12 | `GET /stats?cle=nope` | 401 | 401, identique |
+| 13 | `DELETE /livres/L001` (emprunté) | 409 "actuellement emprunté" | 409, identique |
+
+Cas d'erreur : lignes 2 à 13 (11 cas). Seuls changent les codes 400 -> 422 sur la validation de format, comme documenté à l'étape 1.
