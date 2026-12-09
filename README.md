@@ -36,7 +36,7 @@ Documentation interactive : **http://127.0.0.1:8000/docs**
 
 ---
 
-## Étape 0 — Observer avant de toucher (20 min) · *sur papier ou dans `ANALYSE.md`*
+## Étape 0 — Observer avant de toucher · *dans `ANALYSE.md`*
 
 Lisez `main.py` en entier et testez l'API dans `/docs`. Répondez ensuite **avec vos propres mots** :
 
@@ -50,7 +50,7 @@ Lisez `main.py` en entier et testez l'API dans `/docs`. Répondez ensuite **avec
 
 ---
 
-## Étape 1 — Décrire les données (≈ 30 min)
+## Étape 1 — Décrire les données (Pydantic)
 
 Le code reçoit et renvoie des dictionnaires « libres » et vérifie leur contenu à la main.
 
